@@ -126,9 +126,11 @@ gh issue list --repo <repo> --state open --limit 200 \
   --search '<file or symbol> in:title,body' --json number,title,body
 ```
 
-If a search returns all 200, it was cut off: narrow it with the function
-name or a phrase from the symptom, and search again, before deciding that no
-open issue reports the finding.
+If a search returns all 200, it was cut off. Split it by creation date
+without changing the terms (add `created:<YYYY-MM-DD` to one search and
+`created:>=YYYY-MM-DD` to the other), and keep splitting until every part
+returns fewer than 200. Check every part before deciding that no open issue
+reports the finding.
 
 Leave out a finding that an open issue already reports. Mention it under
 "Still open" with the issue number, and don't comment on that issue.
