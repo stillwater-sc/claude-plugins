@@ -1,8 +1,8 @@
 ---
 name: qa-sweep
-description: Daily QA sweep of a C++ repository. Builds and runs the tests, reviews the commits since the last sweep, takes a deep pass over one area in rotation (with sanitizers), and files the findings as one GitHub issue labelled qa-sweep. Reads the repository's .claude/qa-sweep.md for everything repo-specific. Meant for a scheduled run; read-only on the code.
+description: Daily QA sweep of a C++ or Python repository. Builds and runs the tests, reviews the commits since the last sweep, takes a deep pass over one area in rotation (with sanitizers), and files the findings as one GitHub issue labelled qa-sweep. Reads the repository's .claude/qa-sweep.md for everything repo-specific. Meant for a scheduled run; read-only on the code.
 disable-model-invocation: true
-allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(gh issue list *) Bash(gh issue view *) Bash(gh issue create *) Bash(gh issue close *) Bash(gh label list *) Bash(gh label create *) Bash(date *) Bash(nproc) Bash(mkdir *)
+allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(pip install *) Bash(pytest *) Bash(python -m pytest *) Bash(python build-qa-scratch/*) Bash(ruff check *) Bash(ruff format --check *) Bash(gh issue list *) Bash(gh issue view *) Bash(gh issue create *) Bash(gh issue close *) Bash(gh label list *) Bash(gh label create *) Bash(date *) Bash(nproc) Bash(mkdir *)
 ---
 
 # Daily QA sweep
@@ -23,8 +23,8 @@ that differs between repositories, under these headings:
 - **Build and test**: the configure, build and test commands for step 2, the
   build directories, and the `-j` limit.
 - **Docs-only paths**: the paths whose commits step 3 skips.
-- **Areas**: the numbered list of areas for step 4, each with its headers and
-  its test selection.
+- **Areas**: the numbered list of areas for step 4, each with its headers or
+  sources and its test selection.
 - **Sanitizers**: the commands for step 4's sanitizer pass, or "none".
 - **Review focus**: what counts as a defect in this codebase, beyond the
   reviewer's general checklist.
@@ -64,7 +64,7 @@ the history, use the commits of the last 7 days (`git log --since=7.days`).
 
 ## 2. Build and run the tests
 
-Run the config's **Build and test** commands. A compile error,
+Run the config's **Build and test** commands. A compile error, lint error,
 warning-as-error or failing test on the default branch is the sweep's first
 finding. Give the target, the error or the failing assertion, and the last
 commit that touched the code involved.
@@ -93,9 +93,9 @@ echo $(( 10#$(date -u +%j) % N ))
 
 Then:
 
-1. **Review.** Give `qa-reviewer` the area's headers and the tests the config
-   lists for it. Ask for all three kinds of finding. For a large area, split
-   the headers across two or three reviewer runs.
+1. **Review.** Give `qa-reviewer` the area's headers or sources and the tests
+   the config lists for it. Ask for all three kinds of finding. For a large
+   area, split the files across two or three reviewer runs.
 2. **Sanitizers.** Unless the config says "none", run its **Sanitizers**
    commands with the area's test selection. Every sanitizer report is a
    functional bug. Give the test, the report's first frame inside the
@@ -136,7 +136,7 @@ with this body:
 ```markdown
 Swept commit: <full sha>
 Range reviewed: <first sha>..<last sha> (<n> commits, <m> after skipping docs-only)
-Deep pass: <area> (<k> headers)
+Deep pass: <area> (<k> files)
 Build and tests: <passed / which failed>
 Sanitizers: <passed / which reported / none configured>
 
