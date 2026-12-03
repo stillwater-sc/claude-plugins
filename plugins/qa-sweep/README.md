@@ -1,12 +1,12 @@
 # qa-sweep
 
-A daily QA sweep for a C++ repository, meant to run as a scheduled Claude Code
+A daily QA sweep for a C++ or Python repository, meant to run as a scheduled Claude Code
 task. Each run:
 
 1. builds the repository and runs its tests;
 2. reviews the commits since the last sweep;
 3. takes a deep pass over one area of the code, rotating by day of the year,
-   with the area's tests run under the sanitizers;
+   with the area's tests run under the sanitizers when the config has them;
 4. files the findings as one GitHub issue, `QA sweep YYYY-MM-DD: <area>`,
    labelled `qa-sweep`.
 
@@ -84,12 +84,14 @@ A Markdown file with these `##` sections. The skill reads them by heading.
 | `Project` | One paragraph on what the code is, and which files state its rules (usually `CLAUDE.md`). |
 | `Build and test` | The configure, build and test commands, the build directories, and the `-j` limit. |
 | `Docs-only paths` | Paths whose commits the commit review skips. |
-| `Areas` | A numbered table, from 0: area, headers or sources, and the test selection. The sweep rotates through them by day of the year. |
+| `Areas` | A numbered table, from 0: area, headers or sources, and the test selection (a `ctest -R` pattern, or pytest files). The sweep rotates through them by day of the year. |
 | `Sanitizers` | The configure, build and run commands for the sanitizer pass, with `<selection>` where the area's test selection goes. Or `none`. |
 | `Review focus` | What counts as a defect in this codebase, beyond the reviewer's general checklist. |
 
-Keep the commands to `cmake`, `ctest`, `date`, `nproc`, `mkdir` and the read-only `git` subcommands,
-which the skill pre-approves. Another command still runs in auto mode, but
+Keep the commands to the ones the skill pre-approves: `cmake`, `ctest`,
+`pip install`, `pytest` (or `python -m pytest`), `ruff check`,
+`ruff format --check`, `python build-qa-scratch/...`, `date`, `nproc`,
+`mkdir` and the read-only `git` subcommands. Another command still runs in auto mode, but
 goes through its classifier, and in a mode that asks for permission it stalls
 an unattended run.
 

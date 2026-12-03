@@ -9,7 +9,7 @@
     {
       "name": "qa-sweep",
       "source": "./plugins/qa-sweep",
-      "description": "Daily QA sweep of a C++ repository: build and test, review recent commits, a rotating deep pass with sanitizers, findings filed as one GitHub issue"
+      "description": "Daily QA sweep of a C++ or Python repository: build and test, review recent commits, a rotating deep pass with sanitizers, findings filed as one GitHub issue"
     }
   ]
 }

@@ -5,7 +5,7 @@ published as the `stillwater-plugins` marketplace.
 
 | Plugin | What it does |
 |---|---|
-| [`qa-sweep`](plugins/qa-sweep/README.md) | Daily QA sweep of a C++ repository: build and test, review the commits since the last sweep, a rotating deep pass with sanitizers, and one GitHub issue with the findings. |
+| [`qa-sweep`](plugins/qa-sweep/README.md) | Daily QA sweep of a C++ or Python repository: build and test, review the commits since the last sweep, a rotating deep pass with sanitizers, and one GitHub issue with the findings. |
 
 ## Using the marketplace
 
