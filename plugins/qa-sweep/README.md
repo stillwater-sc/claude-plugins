@@ -96,6 +96,4 @@ goes through its classifier, and in a mode that asks for permission it stalls
 an unattended run.
 
 See [stillwater-sc/mtl5's config](https://github.com/stillwater-sc/mtl5/blob/main/.claude/qa-sweep.md)
-for a complete C++ example, and
-[stillwater-sc/mtl5-python's](https://github.com/stillwater-sc/mtl5-python/blob/main/.claude/qa-sweep.md)
-for a Python package with a compiled extension.
+for a complete example.

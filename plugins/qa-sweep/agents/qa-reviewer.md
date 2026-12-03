@@ -68,7 +68,10 @@ In Python, and at a binding between Python and C++:
   path no test reaches. If you can confirm it with a few lines of code,
   compiled and run in a scratch directory (`build-qa-scratch/`, or one the
   caller names), do so and say so. Run a Python script there as
-  `python build-qa-scratch/<name>.py`. Otherwise mark it **unconfirmed**.
+  `python build-qa-scratch/<name>.py`. Python puts the script's directory,
+  not the repository root, on `sys.path`, so a script that imports a module
+  the build did not install starts with
+  `sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))`. Otherwise mark it **unconfirmed**.
 - No style remarks, naming opinions or "could be cleaner". If it would not
   change a result, a crash, a test's power or a measurable cost, leave it out.
 - Prefer five solid findings to twenty speculative ones.
