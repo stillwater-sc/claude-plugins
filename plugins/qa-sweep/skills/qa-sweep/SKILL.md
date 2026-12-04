@@ -57,9 +57,12 @@ If the file is missing, file no issue. Report that the repository has no
 ```bash
 date -u +%F                         # the sweep's date
 git rev-parse HEAD                  # the commit being swept
-gh api 'repos/<repo>/issues?labels=qa-sweep&state=all&per_page=1' \
-  --jq '.[] | {number, body}'
+gh api --paginate 'repos/<repo>/issues?labels=qa-sweep&state=all&per_page=100' \
+  --jq '.[] | select(.pull_request | not) | {number, body}' | head -n 1
 ```
+
+The list is newest first. It includes pull requests, so the `select` drops
+any that carry the label; the first line left is the last sweep.
 
 The last sweep's issue body has a line `Swept commit: <sha>`. The range for
 step 3 is `<sha>..HEAD`. If there is no earlier sweep, or the sha is not in
@@ -132,8 +135,8 @@ rebuild or reinstall to do this.
 ## 6. Drop what is already reported
 
 ```bash
-gh api 'repos/<repo>/issues?labels=qa-sweep&state=open&per_page=50' \
-  --jq '.[] | {number, title, body}'
+gh api --paginate 'repos/<repo>/issues?labels=qa-sweep&state=open&per_page=100' \
+  --jq '.[] | select(.pull_request | not) | {number, title, body}'
 gh api --paginate 'repos/<repo>/issues?state=open&per_page=100' \
   --jq '.[] | select(.pull_request | not) | {number, title}'
 ```
