@@ -144,14 +144,16 @@ file, function or symptom:
 ```bash
 gh api --paginate -X GET search/issues -f per_page=100 \
   -f q='repo:<repo> is:issue is:open <file or symbol> in:title,body' \
-  --jq '.total_count, (.items[] | {number, title, body})'
+  --jq '{total_count, incomplete_results}, (.items[] | {number, title, body})'
 ```
 
-The search API returns at most 1000 results. If `total_count` is over 1000,
-the search was cut off. Split it by creation date without changing the terms
+A search that timed out returns partial results with `incomplete_results`
+true. Run it again; if it is still incomplete, split it as below. The search
+API also returns at most 1000 results, so if `total_count` is over 1000, the
+search was cut off. Split it by creation date without changing the terms
 (add `created:<YYYY-MM-DD` to one search and `created:>=YYYY-MM-DD` to the
-other), and keep splitting until every part has a `total_count` of 1000 or
-less. `created:` also takes times
+other), and keep splitting until every part is complete, with a
+`total_count` of 1000 or less. `created:` also takes times
 (`created:2026-01-05T00:00:00..2026-01-05T11:59:59`), so a single day that
 is still cut off is split by hours, down to the second if need be. Check
 every part before deciding that no open issue reports the finding.
