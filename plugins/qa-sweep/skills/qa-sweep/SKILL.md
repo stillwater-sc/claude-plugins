@@ -62,6 +62,11 @@ The last sweep's issue body has a line `Swept commit: <sha>`. The range for
 step 3 is `<sha>..HEAD`. If there is no earlier sweep, or the sha is not in
 the history, use the commits of the last 7 days (`git log --since=7.days`).
 
+The last sweep's body may also have a line `Unreviewed: <sha> <sha> ...`:
+commits whose review failed in step 3 of that sweep. Review them again in
+step 3, along with the range, since the range now starts after them. Skip
+one that is no longer in the history.
+
 ## 2. Build and run the tests
 
 Run the config's **Build and test** commands. A compile error, lint error,
@@ -82,6 +87,10 @@ related commits at a time. For each, ask it to:
   added with a fix would have failed before it.
 
 If nothing but documentation changed, say so in the issue and go on.
+
+If a review fails (the reviewer errors out or returns nothing usable), retry
+it once. If it fails again, record its commits for the issue's `Unreviewed:`
+line, so the next sweep reviews them, and go on.
 
 ## 4. Deep pass over one area
 
@@ -113,9 +122,15 @@ Then, for each finding, search the open issues' titles and bodies for its
 file, function or symptom:
 
 ```bash
-gh issue list --repo <repo> --state open --limit 20 \
+gh issue list --repo <repo> --state open --limit 200 \
   --search '<file or symbol> in:title,body' --json number,title,body
 ```
+
+If a search returns all 200, it was cut off. Split it by creation date
+without changing the terms (add `created:<YYYY-MM-DD` to one search and
+`created:>=YYYY-MM-DD` to the other), and keep splitting until every part
+returns fewer than 200. Check every part before deciding that no open issue
+reports the finding.
 
 Leave out a finding that an open issue already reports. Mention it under
 "Still open" with the issue number, and don't comment on that issue.
@@ -136,6 +151,7 @@ with this body:
 ```markdown
 Swept commit: <full sha>
 Range reviewed: <first sha>..<last sha> (<n> commits, <m> after skipping docs-only)
+Unreviewed: <the full shas of the commits whose review failed, space-separated, or none>
 Deep pass: <area> (<k> files)
 Build and tests: <passed / which failed>
 Sanitizers: <passed / which reported / none configured>
