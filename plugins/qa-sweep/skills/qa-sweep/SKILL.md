@@ -129,8 +129,10 @@ gh issue list --repo <repo> --state open --limit 200 \
 If a search returns all 200, it was cut off. Split it by creation date
 without changing the terms (add `created:<YYYY-MM-DD` to one search and
 `created:>=YYYY-MM-DD` to the other), and keep splitting until every part
-returns fewer than 200. Check every part before deciding that no open issue
-reports the finding.
+returns fewer than 200. `created:` also takes times
+(`created:2026-01-05T00:00:00..2026-01-05T11:59:59`), so a single day that
+still returns 200 is split by hours, down to the second if need be. Check
+every part before deciding that no open issue reports the finding.
 
 Leave out a finding that an open issue already reports. Mention it under
 "Still open" with the issue number, and don't comment on that issue.
