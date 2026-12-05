@@ -90,10 +90,18 @@ A Markdown file with these `##` sections. The skill reads them by heading.
 
 Keep the commands to the ones the skill pre-approves: `cmake`, `ctest`,
 `pip install`, `pytest` (or `python -m pytest`), `ruff check`,
-`ruff format --check`, `python build-qa-scratch/...`, `gh api`, `date`,
-`nproc`, `mkdir` and the read-only `git` subcommands. The skill talks to
-GitHub only through `gh api` (REST), because cloud sessions block the
-GraphQL API that `gh issue` and `gh label` use. Another command still runs in auto mode, but
+`ruff format --check`, `python build-qa-scratch/...`, `date`, `nproc`,
+`mkdir` and the read-only `git` subcommands. The skill talks to GitHub only
+through `skills/qa-sweep/gh-sweep.sh`, which uses REST because cloud
+sessions block the GraphQL API that `gh issue` and `gh label` use. The
+script is what the skill pre-approves, not `gh api`: a permission pattern
+matches the start of a command, and `gh api -X GET <url> -X POST` takes the
+last method, while the sweep reads issue bodies that anyone can write. Its
+`read` makes GET requests only, and its writes are the sweep's three: create
+the `qa-sweep` label, file the sweep issue, and close an open `qa-sweep`
+issue. The pre-approval names the repository copy's path
+(`.claude/skills/qa-sweep/gh-sweep.sh`), so with the plugin loaded instead
+of a copy, each call asks. Another command still runs in auto mode, but
 goes through its classifier, and in a mode that asks for permission it stalls
 an unattended run.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Copy the qa-sweep skill and reviewer agent into a repository's .claude/.
+# Copy the qa-sweep skill, its GitHub wrapper and the reviewer agent into a
+# repository's .claude/.
 #
 # A scheduled cloud session clones only the target repository and doesn't add
 # marketplaces from its settings, so the plugin can't load there. The files are
@@ -56,6 +57,19 @@ for repo in "$@"; do
       echo "wrote $dst"
     fi
   done
+  # The GitHub wrapper is copied as it is, executable: a header would change
+  # what runs, and the skill pre-approves it by this path.
+  src=$plugin/skills/qa-sweep/gh-sweep.sh
+  dst=$repo/.claude/skills/qa-sweep/gh-sweep.sh
+  if [ "$check" -eq 1 ]; then
+    if ! cmp -s "$root/$src" "$dst" || [ ! -x "$dst" ]; then
+      echo "out of date: $dst"
+      status=1
+    fi
+  else
+    install -m 0755 "$root/$src" "$dst"
+    echo "wrote $dst"
+  fi
   if [ ! -f "$repo/.claude/qa-sweep.md" ]; then
     echo "note: $repo has no .claude/qa-sweep.md; see $plugin/README.md" >&2
   fi
