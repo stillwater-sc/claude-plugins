@@ -1,6 +1,6 @@
 {
   "name": "qa-sweep",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Daily QA sweep of a C++ or Python repository, driven by a per-repo config file: build and test, review the commits since the last sweep, a rotating deep pass with ASan/UBSan, and one GitHub issue with the findings",
   "author": {
     "name": "Stillwater Supercomputing, Inc.",

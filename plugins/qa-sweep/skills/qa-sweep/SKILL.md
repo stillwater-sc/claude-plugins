@@ -208,10 +208,14 @@ gh api repos/<repo>/issues -f 'labels[]=qa-sweep' \
   -f body="$(cat <<'BODY'
 <the body above>
 BODY
-)" --jq '.number, .html_url'
+)" --jq '.number, .html_url, ([.labels[].name] | index("qa-sweep") != null)'
 ```
 
-It prints the new issue's number and URL.
+It prints the new issue's number, its URL, and whether the `qa-sweep` label
+was applied. GitHub drops `labels` without an error when the caller cannot
+label issues, and the next sweep finds this one only by its label. If the
+third line is `false`, the sweep is not recorded: say so in your final
+output, with the issue's URL, as a failure to file.
 
 Leave out a section with no entries. If the sweep found nothing, still file
 the issue, saying so, and close it right away:
