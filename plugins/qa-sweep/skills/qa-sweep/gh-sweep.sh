@@ -7,12 +7,17 @@
 # read could write. The sweep also reads issue bodies that anyone can write.
 # This script decides what each call may do.
 #
-#   gh-sweep.sh read <gh api arguments>...
-#       A GET. Refuses any argument that sets the method or a header, reads
-#       a file into the request, or names another host (-X, --method, -H,
-#       --header, -F, --field, --input, --hostname, or a short-flag group
-#       holding X, H or F), then runs `gh api --method GET` with the rest.
-#       Parameters go in -f (raw fields), which a GET sends as the query.
+#   gh-sweep.sh read [--paginate] <endpoint> [options]...
+#       A GET of one of the endpoints the sweep reads: a repository's issues
+#       or labels (repos/<owner>/<repo>/issues..., .../labels...), or
+#       search/issues. Not a URL: gh api sends an absolute one anywhere.
+#       Refuses any option that sets the method or a header, reads a file
+#       into the request, or names another host (-X, --method, -H, --header,
+#       -F, --field, --input, --hostname, or a short-flag group holding X, H
+#       or F), and any later argument that looks like a URL, then runs
+#       `gh api --method GET` with the rest. gh api takes exactly one
+#       endpoint, so no later argument can be another. Parameters go in -f
+#       (raw fields), which a GET sends as the query.
 #   gh-sweep.sh create-label <owner/repo>
 #       Creates the qa-sweep label.
 #   gh-sweep.sh file <owner/repo> <title>
@@ -39,6 +44,19 @@ shift
 
 case $cmd in
   read)
+    pre=()
+    if [ "${1:-}" = "--paginate" ]; then
+      pre=(--paginate)
+      shift
+    fi
+    [ $# -ge 1 ] || die "usage: gh-sweep.sh read [--paginate] <endpoint> [options]"
+    endpoint=$1
+    shift
+    [[ $endpoint =~ ^(repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues|labels)([/?].*)?|search/issues(\?.*)?)$ ]] ||
+      die "read: not an endpoint the sweep reads: $endpoint"
+    # A dot segment could walk out of those paths where the server
+    # normalises it; the sweep's endpoints have none.
+    [[ $endpoint != *..* && $endpoint != *%2[Ee]* ]] || die "read: no dot segments: $endpoint"
     for a in "$@"; do
       case $a in
         --method | --method=* | --header | --header=* | --input | --input=* | \
@@ -46,9 +64,10 @@ case $cmd in
           die "$a is not allowed in read" ;;
         --*) ;;
         -*[XHF]*) die "$a is not allowed in read" ;;
+        [A-Za-z]*://*) die "read: a URL is not allowed: $a" ;;
       esac
     done
-    exec gh api --method GET "$@"
+    exec gh api --method GET "${pre[@]}" "$endpoint" "$@"
     ;;
   create-label)
     [ $# -eq 1 ] || die "usage: gh-sweep.sh create-label <owner/repo>"
