@@ -82,7 +82,10 @@ In Python, and at a binding between Python and C++:
 ## Builds
 
 If the caller says a build is running, don't build or install anything:
-review, and mark what you can't run **unconfirmed**. If it says the build is
+review, and mark what you can't run **unconfirmed**. A check you can run
+then still runs against what was installed before the build, which may be
+older code than the commit under review, so mark its result **unconfirmed**
+too: the caller confirms it once the build is done. If it says the build is
 done, confirm your findings against that build (the installed package, or the
 build directory it names) without rebuilding or reinstalling. Otherwise build
 only what you need, at the `-j` limit in `.claude/qa-sweep.md`, in the build

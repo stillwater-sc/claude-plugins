@@ -99,9 +99,10 @@ matches the start of a command, and `gh api -X GET <url> -X POST` takes the
 last method, while the sweep reads issue bodies that anyone can write. Its
 `read` makes GET requests only, and its writes are the sweep's three: create
 the `qa-sweep` label, file the sweep issue, and close an open `qa-sweep`
-issue. The pre-approval names the repository copy's path
-(`.claude/skills/qa-sweep/gh-sweep.sh`), so with the plugin loaded instead
-of a copy, each call asks. Another command still runs in auto mode, but
+issue. The skill names it as `"${CLAUDE_SKILL_DIR}/gh-sweep.sh"` in its
+commands and its pre-approval, which Claude Code resolves to the skill's own
+directory, so a repository copy and the plugin both run it without asking.
+Another command still runs in auto mode, but
 goes through its classifier, and in a mode that asks for permission it stalls
 an unattended run.
 
