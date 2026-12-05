@@ -90,10 +90,13 @@ A Markdown file with these `##` sections. The skill reads them by heading.
 
 Keep the commands to the ones the skill pre-approves: `cmake`, `ctest`,
 `pip install`, `pytest` (or `python -m pytest`), `ruff check`,
-`ruff format --check`, `python build-qa-scratch/...`, `gh api`, `date`,
-`nproc`, `mkdir` and the read-only `git` subcommands. The skill talks to
-GitHub only through `gh api` (REST), because cloud sessions block the
-GraphQL API that `gh issue` and `gh label` use. Another command still runs in auto mode, but
+`ruff format --check`, `python build-qa-scratch/...`, `date`, `nproc`,
+`mkdir` and the read-only `git` subcommands. The skill talks to GitHub only
+through `gh api` (REST), because cloud sessions block the GraphQL API that
+`gh issue` and `gh label` use. It pre-approves `gh api -X GET` and only the
+three writes it makes: creating the `qa-sweep` label, filing the sweep
+issue, and closing it. The rest of `gh api` is not pre-approved, since the
+sweep reads issue bodies that anyone can write. Another command still runs in auto mode, but
 goes through its classifier, and in a mode that asks for permission it stalls
 an unattended run.
 
