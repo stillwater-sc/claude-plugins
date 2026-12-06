@@ -67,7 +67,12 @@ load_gate() {
   local cores load
   cores=$(nproc)
   load=$(cut -d' ' -f1 /proc/loadavg)
-  if (( $(echo "$load + $JOBS > $cores - 5" | bc) )); then
+  local over
+  over=$(echo "$load + $JOBS > $cores - 5" | bc 2>/dev/null)
+  if [[ "$over" != 0 && "$over" != 1 ]]; then
+    echo "could not compare the load average (is bc installed?); not building" >&2
+    return 1
+  elif [[ "$over" == 1 ]]; then
     echo "load $load + -j$JOBS exceeds $cores cores less 5; not building now" >&2
     return 1
   fi
@@ -113,17 +118,21 @@ CXX_GLOBS=('*.cpp' '*.cxx' '*.cc' '*.hpp' '*.hxx' '*.h' '*.ipp')
 echo "=== clang-format (changed lines vs $BASE_REF) ==="
 if [[ ! -f .clang-format ]]; then
   skip "clang-format: no .clang-format in the repository"
-elif ! command -v clang-format-diff >/dev/null; then
-  fail "clang-format: clang-format-diff not found"
+elif ! command -v clang-format-diff >/dev/null || ! command -v clang-format >/dev/null; then
+  fail "clang-format: clang-format or clang-format-diff not found"
+elif [[ -z "$(git diff --name-only "$BASE_REF" -- "${CXX_GLOBS[@]}")" ]]; then
+  skip "clang-format: no C++ files changed"
 else
+  # clang-format-diff exits 1 when it prints a formatting diff, and also when it fails.
   fmt_diff=$(git diff -U0 --no-color "$BASE_REF" -- "${CXX_GLOBS[@]}" | clang-format-diff -p1)
-  if [[ -z "$(git diff --name-only "$BASE_REF" -- "${CXX_GLOBS[@]}")" ]]; then
-    skip "clang-format: no C++ files changed"
-  elif [[ -z "$fmt_diff" ]]; then
+  fmt_rc=$?
+  if [[ $fmt_rc -eq 0 && -z "$fmt_diff" ]]; then
     ok "clang-format"
-  else
+  elif [[ $fmt_rc -le 1 && "$fmt_diff" == *"(after formatting)"* ]]; then
     echo "$fmt_diff"
     fail "clang-format: changed lines need formatting (apply with: git diff -U0 $BASE_REF | clang-format-diff -p1 -i)"
+  else
+    fail "clang-format: clang-format-diff failed (exit $fmt_rc)"
   fi
 fi
 
@@ -132,31 +141,44 @@ echo "=== clang-tidy (changed sources vs $BASE_REF) ==="
 mapfile -t changed_src < <(git diff --name-only --diff-filter=ACMR "$BASE_REF" -- '*.cpp' '*.cxx' '*.cc')
 if [[ ! -f .clang-tidy ]]; then
   skip "clang-tidy: no .clang-tidy in the repository"
+elif ! command -v clang-tidy >/dev/null; then
+  fail "clang-tidy: not found"
 elif [[ ${#changed_src[@]} -eq 0 ]]; then
   skip "clang-tidy: no C++ source files changed (headers are checked through the sources that include them)"
 elif [[ ! -f "$BUILD_DIR/compile_commands.json" ]]; then
   fail "clang-tidy: $BUILD_DIR/compile_commands.json missing (configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON)"
 else
-  tidy_out=$(clang-tidy -p "$BUILD_DIR" --quiet "${changed_src[@]}" 2>/dev/null)
-  ranges=$(git diff -U0 --no-color "$BASE_REF" -- "${CXX_GLOBS[@]}")
-  on_changed=$(TIDY="$tidy_out" RANGES="$ranges" ROOT="$(pwd)" python3 - <<'EOF'
-import os, re
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  # clang-tidy exits nonzero on errors, including WarningsAsErrors on unchanged lines, so a
+  # nonzero exit is a failure only when it printed no diagnostics at all (it did not run).
+  clang-tidy -p "$BUILD_DIR" --quiet "${changed_src[@]}" >"$tmp/tidy" 2>"$tmp/tidy.err"
+  tidy_rc=$?
+  git diff -U0 --no-color "$BASE_REF" -- "${CXX_GLOBS[@]}" >"$tmp/ranges"
+  if [[ $tidy_rc -ne 0 ]] && ! grep -qE ': (warning|error): ' "$tmp/tidy"; then
+    cat "$tmp/tidy.err" >&2
+    fail "clang-tidy: exited $tidy_rc without diagnostics (it did not run)"
+  elif ! on_changed=$(python3 - "$tmp/tidy" "$tmp/ranges" "$(pwd)" <<'EOF'
+import os, re, sys
+tidy, ranges, root = sys.argv[1:4]
 changed = {}
 path = None
-for line in os.environ["RANGES"].splitlines():
+for line in open(ranges, errors="replace").read().splitlines():
     if line.startswith("+++ "):
-        path = None if line == "+++ /dev/null" else os.path.join(os.environ["ROOT"], line[6:])
+        path = None if line == "+++ /dev/null" else os.path.join(root, line[6:])
     elif line.startswith("@@") and path:
         m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
         start, count = int(m.group(1)), int(m.group(2) or 1)
         changed.setdefault(os.path.realpath(path), set()).update(range(start, start + count))
-for line in os.environ["TIDY"].splitlines():
+for line in open(tidy, errors="replace").read().splitlines():
     m = re.match(r"(.+?):(\d+):\d+: (warning|error): ", line)
     if m and int(m.group(2)) in changed.get(os.path.realpath(m.group(1)), ()):
         print(line)
 EOF
 )
-  if [[ -z "$on_changed" ]]; then
+  then
+    fail "clang-tidy: could not filter the warnings to the changed lines"
+  elif [[ -z "$on_changed" ]]; then
     ok "clang-tidy: no warnings on changed lines (${#changed_src[@]} sources)"
   else
     echo "$on_changed"
@@ -174,7 +196,7 @@ if [[ "$RUN_ASAN" -eq 1 ]]; then
          -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \
          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address"; } \
      && build "$asan_dir" \
-     && ctest --test-dir "$asan_dir" --output-on-failure -j "$JOBS" ${TESTS:+-R "$TESTS"}; then
+     && ctest --test-dir "$asan_dir" --output-on-failure --no-tests=error -j "$JOBS" ${TESTS:+-R "$TESTS"}; then
     ok "asan"
   else
     fail "asan"

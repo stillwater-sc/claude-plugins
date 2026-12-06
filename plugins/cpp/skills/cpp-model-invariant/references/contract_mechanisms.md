@@ -55,13 +55,14 @@ public:
 };
 ```
 
-**Configuration** (define before include):
-- `GSL_TERMINATE_ON_CONTRACT_VIOLATION` — call `std::terminate()` (default)
-- `GSL_THROW_ON_CONTRACT_VIOLATION` — throw `gsl::fail_fast`
-- `GSL_UNENFORCED_ON_CONTRACT_VIOLATION` — no runtime check
+**Violation behavior**:
+- Microsoft GSL 3.0 and later always calls `std::terminate()`. The
+  `GSL_*_ON_CONTRACT_VIOLATION` macros of earlier versions were removed.
+- gsl-lite is configurable (define before include): `gsl_CONFIG_CONTRACT_VIOLATION_TERMINATES`
+  (default), `gsl_CONFIG_CONTRACT_VIOLATION_THROWS`, or `gsl_CONFIG_CONTRACT_CHECKING_OFF`.
 
-**Pros**: Readable, configurable behavior  
-**Cons**: External dependency
+**Pros**: Readable  
+**Cons**: External dependency; Microsoft GSL checks cannot be turned off or made to throw
 
 ## 3. Custom Contract Macros
 
@@ -145,16 +146,25 @@ public:
 
 ## 5. RAII Postcondition Checker
 
-Ensures postconditions even on early return or exception.
+Checks postconditions on every successful exit, including early returns. During exception
+unwinding it skips them: a success postcondition such as `size() == old_size + 1` does not hold
+when the operation threw, and failing it there would abort instead of propagating the exception.
+Check the invariant on exceptional exits separately (the strong or basic guarantee).
 
 ```cpp
+#include <exception>
+
 template<typename F>
 class postcondition_checker {
     F check_;
+    int exceptions_ = std::uncaught_exceptions();
     bool active_ = true;
 public:
     explicit postcondition_checker(F f) : check_(std::move(f)) {}
-    ~postcondition_checker() { if (active_) check_(); }
+    ~postcondition_checker() {
+        // Run only on a successful exit, not while an exception from this scope unwinds.
+        if (active_ && std::uncaught_exceptions() == exceptions_) check_();
+    }
     void release() { active_ = false; }
 };
 
@@ -164,7 +174,7 @@ auto on_exit(F f) { return postcondition_checker<F>(std::move(f)); }
 // Usage:
 std::optional<Value> Map::find(Key k) const {
     auto ensure = on_exit([&] {
-        assert(check_invariant());  // always runs
+        assert(check_invariant());  // on every successful exit
     });
     
     if (empty()) return std::nullopt;
@@ -190,7 +200,7 @@ Currently use one of the above alternatives.
 | Mechanism | Dependencies | Overhead | Old-values | Recommendation |
 |-----------|--------------|----------|------------|----------------|
 | `assert()` | None | Zero (release) | No | Default choice |
-| GSL | gsl-lite or MS GSL | Configurable | No | Modern codebases |
+| GSL | gsl-lite or MS GSL | Configurable (gsl-lite); always on (MS GSL) | No | Modern codebases |
 | Custom macros | None | Configurable | No | Large projects |
 | Boost.Contract | Boost | Moderate | Yes | Critical systems |
-| RAII checker | None | Minimal | Capturable | Exception-safe code |
+| RAII checker | None | Minimal | Capturable | Many return paths |

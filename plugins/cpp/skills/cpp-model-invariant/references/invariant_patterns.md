@@ -65,9 +65,13 @@ Invariant: if A points to B, then B points back to A
 Pattern: Encapsulate the link operation.
 ```cpp
 void link(Node& other) {
+    // Detach both ends first, or a node already linked keeps pointing at `other`
+    // (A.link(B); C.link(B) would leave A.next_ == &B but B.prev_ == &C).
+    if (next_) next_->prev_ = nullptr;
+    if (other.prev_) other.prev_->next_ = nullptr;
     next_ = &other;
     other.prev_ = this;
-    // Invariant established atomically
+    // Invariant re-established for every node touched
 }
 ```
 
@@ -84,6 +88,11 @@ class Clamped {
         return min_ <= value_ && value_ <= max_; 
     }
 public:
+    // The constructor establishes the invariant; std::clamp needs min <= max.
+    Clamped(int v, int min, int max) : value_(0), min_(min), max_(max) {
+        Expects(min <= max);
+        set(v);
+    }
     void set(int v) { 
         value_ = std::clamp(v, min_, max_);  // Invariant preserved by construction
     }
@@ -97,9 +106,11 @@ Invariant: size_ > 0
 ```
 Consider using unsigned types or strong types:
 ```cpp
-struct PositiveInt {
-    int value;
-    explicit PositiveInt(int v) : value(v) { Expects(v > 0); }
+class PositiveInt {
+    int value_;  // private: a public member would let `p.value = 0` bypass the check
+public:
+    explicit PositiveInt(int v) : value_(v) { Expects(v > 0); }
+    int value() const { return value_; }
 };
 ```
 
