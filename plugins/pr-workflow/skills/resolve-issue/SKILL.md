@@ -171,17 +171,11 @@ If these don't exist, create them with cmake. Build sequence for each affected t
 # 1. Safety check: load average + 4 <= 15
 cat /proc/loadavg
 
-# 2. Build with gcc (find the gcc build directory)
-cd <gcc_build_dir> && cmake --build . --target TARGET -j4
+# 2-3. Build and run the test with gcc (subshells: each starts at the repository root)
+(cd <gcc_build_dir> && cmake --build . --target TARGET -j4 && ./path/to/TARGET)
 
-# 3. Run gcc test
-./path/to/TARGET
-
-# 4. Build with clang (find or create clang build directory)
-cd <clang_build_dir> && cmake --build . --target TARGET -j4
-
-# 5. Run clang test
-./path/to/TARGET
+# 4-5. Then with clang (find or create the clang build directory)
+(cd <clang_build_dir> && cmake --build . --target TARGET -j4 && ./path/to/TARGET)
 ```
 
 If a build or test fails:
@@ -233,7 +227,7 @@ share them. Keep the last one for the GitHub review. See "CodeRabbit reviews" in
 the full-cycle skill (`${CLAUDE_PLUGIN_ROOT}/skills/full-cycle/SKILL.md`).
 
 ```bash
-coderabbit usage
+coderabbit usage                  # 1 or 0 left: skip the next line, keep it for GitHub
 coderabbit review --agent --committed --base "$BASE" --fresh   # never --use-credits
 # Fixed a finding? Commit the fix (step 6a), then review again if the allowance permits.
 git status --short                # nothing left uncommitted before the push
@@ -285,8 +279,11 @@ one an hour). Leaving PRs in draft is what stalled the review cycle before.
   the fast tier passes, as above.
 
 ```bash
-# Only a workflow condition on the draft flag counts, not the word in a comment or step name.
-grep -rlE "pull_request\.draft|\.draft *(==|!=)" .github/workflows/ || gh pr ready "$PR_NUMBER"
+# Only a workflow expression on the draft flag counts, in either form
+# (pull_request.draft, pull_request['draft']); comment lines are ignored.
+if ! grep -rhv '^[[:space:]]*#' .github/workflows/ | grep -qE "pull_request(\.draft|\[.draft.\])"; then
+  gh pr ready "$PR_NUMBER"
+fi
 ```
 
 Then hand the PR to the review loop: `/full-cycle PPP` (or follow

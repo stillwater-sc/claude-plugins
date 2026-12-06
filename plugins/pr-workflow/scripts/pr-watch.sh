@@ -85,9 +85,12 @@ print(total, outside)
 }
 
 while :; do
+    # Checked first, so the retry paths below (a failed API read) also end at the deadline.
+    if [ $(( $(date +%s) - start )) -ge "$timeout" ]; then
+        echo "TIMEOUT head=${short:--} ci=${ci:-unknown} cr=${cr:-unknown}"; exit 2
+    fi
     info=$(gh pr view "$pr" --repo "$repo" --json state,isDraft,headRefOid,mergeable \
            -q '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeable)"' 2>/dev/null) || {
-        if [ $(( $(date +%s) - start )) -ge "$timeout" ]; then echo "TIMEOUT head=- ci=unknown cr=unknown"; exit 2; fi
         sleep "$interval"; continue; }
     read -r state draft head mergeable <<<"$info"
     short=${head:0:7}
@@ -108,7 +111,7 @@ while :; do
                        | "\(.app.slug) \(.status) \(.conclusion)"' 2>/dev/null); then
         runs=$(printf '%s\n' "$run_lines" | awk 'NF == 0 { next }
             { n++ } $1 == "github-actions" { actions++ }
-            $3 ~ /^(failure|cancelled|timed_out|action_required)$/ { fail = 1 }
+            $2 == "completed" && $3 !~ /^(success|skipped|neutral)$/ { fail = 1 }   # stale, failure, ...
             $2 != "completed" { pending = 1 }
             END { if (fail) print "fail"; else if (!n || !actions) print "none";
                   else if (pending) print "pending"; else print "pass" }')
@@ -135,7 +138,7 @@ while :; do
     esac
     if [ "$ci" = "fail" ]; then
         failed=$( { gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
-                      -q '.check_runs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name'
+                      -q '.check_runs[] | select(.status == "completed" and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name'
                     gh api "repos/$repo/commits/$head/status" \
                       -q '.statuses[] | select(.state == "failure" or .state == "error") | .context'; } 2>/dev/null | paste -sd,)
         echo "CI_FAILED head=$short checks=${failed// /_}"; exit 0
@@ -154,6 +157,12 @@ while :; do
               -q ".[] | select(.user.login == \"$BOT\") | .body" 2>/dev/null \
               | grep -o '"coveredCommitId":"[0-9a-f]*"' | tail -1 | grep -o '[0-9a-f]\{40\}')
     cr="none"
+    # An incremental review with nothing new posts no review object, only the summary's
+    # coveredCommitId. The summary can be updated a moment before the review is posted, so
+    # coverage without a review counts only when the next poll still finds no review.
+    if [ "${reviewed:-0}" -eq 0 ] && [ "$covered" = "$head" ] && [ "${covered_once:-}" != "$head" ]; then
+        covered_once=$head; sleep "$interval"; continue
+    fi
     if [ "${reviewed:-0}" -gt 0 ] || [ "$covered" = "$head" ]; then
         # The latest head review's findings, by count_findings (above): "<all> <outside the diff>".
         read -r actionable outside < <(printf '%s\n' "$head_reviews" | grep . | tail -1 \
@@ -237,6 +246,5 @@ print(at, wait, int(refused), cost)
         if [ "$cr" = "clean" ]; then echo "SETTLED head=$short ci=$ci"; exit 0; fi
         if [ "$draft" = "true" ]; then echo "CR_NEEDED head=$short ci=$ci draft=true"; exit 0; fi
     fi
-    if [ $(( $(date +%s) - start )) -ge "$timeout" ]; then echo "TIMEOUT head=$short ci=$ci cr=$cr"; exit 2; fi
     sleep "$interval"
 done
