@@ -2,6 +2,7 @@
 # pr-watch.sh — wait on a GitHub PR until something needs the agent, then exit and say what.
 #
 # Usage: pr-watch.sh <pr> [--repo owner/name] [--interval 60] [--timeout 10800] [--limit-seen | --requested]
+#                    [--ack <reply-id>[,<reply-id>...]]
 #
 # Run it in the background (Bash run_in_background); its exit is the agent's wake-up, so the
 # agent reacts within one interval instead of on a long timer. It never posts anything: no
@@ -14,6 +15,11 @@
 #                 answer yet. A finding is answered by a reply from anyone but CodeRabbit: inline,
 #                 on its thread; outside the diff, in a PR comment after the review. An answered
 #                 finding (fixed by a later push, or rejected with a reply) no longer blocks.
+#                 Outside-diff findings are answered by a PR comment that starts with
+#                 "**Outside the diff**" and has one "- " line per finding.
+#   CR_REPLIED    every finding is answered, but CodeRabbit replied on a thread after the last
+#                 answer (replies=<ids>). Read each reply: if it brings new evidence, assess the
+#                 finding again; if it only acknowledges, watch again with --ack <ids>.
 #   CR_LIMIT      CodeRabbit hit its included-review limit; wait_min= is the minutes left (its
 #                 "wait N minutes / N seconds", plus a minute). refused=1: it refused the last
 #                 "@coderabbitai review" as rate limited, which ends a --requested watch too.
@@ -42,7 +48,7 @@ set -u
 BOT='coderabbitai[bot]'
 
 pr="${1:-}"; shift || true
-repo=""; interval=60; timeout=10800; limit_seen=0; requested=0
+repo=""; interval=60; timeout=10800; limit_seen=0; requested=0; ack=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --repo) repo="$2"; shift 2 ;;
@@ -50,6 +56,7 @@ while [ $# -gt 0 ]; do
         --timeout) timeout="$2"; shift 2 ;;
         --limit-seen) limit_seen=1; shift ;;
         --requested) requested=1; limit_seen=1; shift ;;
+        --ack) ack="$ack,$2"; shift 2 ;;
         *) echo "pr-watch: unknown option $1" >&2; exit 1 ;;
     esac
 done
@@ -180,27 +187,45 @@ while :; do
         threads=$(gh api "repos/$repo/pulls/$pr/comments?per_page=100" --paginate \
                   -q '.[] | "\(.id) \(.in_reply_to_id // "-") \(.user.login) \(.original_commit_id)"' 2>/dev/null) \
             || { sleep "$interval"; continue; }
-        read -r roots open_inline < <(printf '%s\n' "$threads" | awk -v bot="$BOT" -v head="$head" '
+        # A thread is contested when CodeRabbit replied after the last answer, unless that reply
+        # was acknowledged with --ack. Comment ids grow with time, so the larger id is the later.
+        read -r roots open_inline contested < <(printf '%s\n' "$threads" | awk -v bot="$BOT" -v head="$head" -v ack="$ack" '
+            BEGIN { k = split(ack, a, ","); for (i = 1; i <= k; i++) if (a[i] != "") acked[a[i]] = 1 }
             NF < 4 { next }
             $2 == "-" && $3 == bot && $4 == head { root[$1] = 1; n++ }
-            $2 != "-" && $3 != bot { replied[$2] = 1 }
-            END { for (r in root) if (!(r in replied)) open++; print n + 0, open + 0 }')
+            $2 != "-" && $3 != bot && $1 + 0 > answer[$2] + 0 { answer[$2] = $1 }
+            $2 != "-" && $3 == bot && $1 + 0 > crlast[$2] + 0 { crlast[$2] = $1 }
+            END {
+                c = ""
+                for (r in root) {
+                    if (!(r in answer)) open++
+                    else if ((r in crlast) && crlast[r] + 0 > answer[r] + 0 && !(crlast[r] in acked))
+                        c = c (c == "" ? "" : ",") crlast[r]
+                }
+                print n + 0, open + 0, (c == "" ? "-" : c)
+            }')
         # Findings the body counts in the diff but with no inline comment to reply on: unanswerable
         # here, so they stay open (a format change, or comments not posted yet).
         unseen=$(( ${actionable:-0} - ${outside:-0} - ${roots:-0} ))
         [ "$unseen" -gt 0 ] || unseen=0
-        # Findings outside the diff: answered by a PR comment from anyone but CodeRabbit after the
-        # review (not a "@coderabbitai ..." command).
+        # Findings outside the diff: answered by PR comments from anyone but CodeRabbit, after the
+        # review, that start with "**Outside the diff**" and give one "- " line per finding. Any
+        # other comment (a description update, a "@coderabbitai" command) answers nothing.
         open_outside=${outside:-0}
         if [ "$open_outside" -gt 0 ] && [ -n "$reviewed_at" ]; then
-            answers=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
-                      -q ".[] | select(.user.login != \"$BOT\") | select(.created_at > \"$reviewed_at\") | select(.body | startswith(\"@coderabbitai\") | not) | .id" 2>/dev/null) \
+            bullets=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
+                      -q ".[] | select(.user.login != \"$BOT\") | select(.created_at > \"$reviewed_at\") | select(.body | startswith(\"**Outside the diff**\")) | .body" 2>/dev/null) \
                 || { sleep "$interval"; continue; }
-            [ -z "$answers" ] || open_outside=0
+            bullets=$(printf '%s\n' "$bullets" | grep -c '^- ' || true)
+            open_outside=$(( open_outside - bullets ))
+            [ "$open_outside" -gt 0 ] || open_outside=0
         fi
         open=$(( ${open_inline:-0} + unseen + open_outside ))
         if [ "$open" -gt 0 ]; then
             echo "CR_FINDINGS head=$short actionable=${actionable:-0} open=$open outside=${outside:-0} ci=$ci"; exit 0
+        fi
+        if [ "${contested:--}" != "-" ]; then
+            echo "CR_REPLIED head=$short replies=$contested ci=$ci"; exit 0
         fi
         answered=$(( ${roots:-0} + ${outside:-0} ))
         cr="clean"
