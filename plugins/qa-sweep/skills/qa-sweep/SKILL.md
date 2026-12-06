@@ -66,17 +66,23 @@ If the file is missing, file no issue. Report that the repository has no
 ```bash
 date -u +%F                         # the sweep's date
 git rev-parse HEAD                  # the commit being swept
-"${CLAUDE_SKILL_DIR}/gh-sweep.sh" read --paginate 'repos/<repo>/issues?labels=qa-sweep&state=all&per_page=100' \
-  --jq '.[] | select(.pull_request | not) | {number, body}'
+"${CLAUDE_SKILL_DIR}/gh-sweep.sh" read 'repos/<repo>/issues?labels=qa-sweep&state=all&per_page=100&page=1' \
+  --jq '{count: length, last: ([.[] | select(.pull_request | not)] | first)}'
 ```
 
-Run the read on its own, not piped into `head`: a pipe's status is its last
-command's, so a failed read would look like an empty list. Check that it
-exited 0 before using its output. The list is newest first. It includes pull
-requests, so the `select` drops any that carry the label; the first line left
-is the last sweep.
+The list is newest first, so the last sweep is almost always on page 1. Read
+one page at a time, without `--paginate`: a failure on a later page would
+otherwise discard the page that already holds the answer. The list includes
+pull requests, so the `select` drops any that carry the label; `last` is the
+first issue left, the last sweep. If `last` is null and `count` is 100, read
+the next page (`page=2`, and so on). If `last` is null and `count` is below
+100, there is no earlier sweep.
 
-If the read fails, try it once more. If it fails again, the range is unknown:
+Run each read on its own, not piped into `head`: a pipe's status is its last
+command's, so a failed read would look like an empty list. Check that it
+exited 0 before using its output.
+
+If a read fails, try it once more. If it fails again, the range is unknown:
 record a finding that names the error and says that commits older than the
 7-day window below may never have been reviewed, then use that window. Don't
 treat a failed read as "no earlier sweep".
