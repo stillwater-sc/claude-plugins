@@ -15,11 +15,17 @@ Every finding needs a `file:line` and is marked confirmed or unconfirmed. It
 never edits code, pushes, opens PRs or comments on existing issues; the
 sweep issue (and the `qa-sweep` label, the first time) is its only write.
 
-The plugin has two parts:
+The plugin has three parts:
 
 - `skills/qa-sweep/SKILL.md`: the procedure.
 - `agents/qa-reviewer.md`: a reviewer with no file-writing tools, which the
   skill hands each review to.
+- `skills/qa-triage/SKILL.md`: run by hand on a sweep issue
+  (`/qa-triage <n>`, or `/qa-sweep:qa-triage <n>`). It checks each finding
+  against main, the open issues and the recorded decisions, groups the
+  findings into at most three PR-sized tracking issues, and posts one map
+  comment on the sweep issue. It runs locally, so the sync script doesn't
+  copy it into repositories.
 
 Everything that differs between repositories lives in that repository's
 `.claude/qa-sweep.md`.
