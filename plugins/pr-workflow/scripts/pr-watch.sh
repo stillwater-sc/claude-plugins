@@ -33,6 +33,10 @@
 # Exit status is 0 for every event except TIMEOUT (2) and usage errors (1).
 set -u
 
+# CodeRabbit's GitHub App account. Matched exactly: a user whose login merely contains
+# "coderabbit" could otherwise post text that passes for a review.
+BOT='coderabbitai[bot]'
+
 pr="${1:-}"; shift || true
 repo=""; interval=60; timeout=10800; limit_seen=0; requested=0
 while [ $# -gt 0 ]; do
@@ -82,7 +86,9 @@ print(total, outside)
 
 while :; do
     info=$(gh pr view "$pr" --repo "$repo" --json state,isDraft,headRefOid,mergeable \
-           -q '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeable)"' 2>/dev/null) || { sleep "$interval"; continue; }
+           -q '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeable)"' 2>/dev/null) || {
+        if [ $(( $(date +%s) - start )) -ge "$timeout" ]; then echo "TIMEOUT head=- ci=unknown cr=unknown"; exit 2; fi
+        sleep "$interval"; continue; }
     read -r state draft head mergeable <<<"$info"
     short=${head:0:7}
     if [ "$state" != "OPEN" ]; then echo "CLOSED state=$state head=$short"; exit 0; fi
@@ -92,19 +98,33 @@ while :; do
     # the watcher called it settled on a snyk status alone).
     if [ "$mergeable" = "CONFLICTING" ]; then echo "CONFLICT head=$short"; exit 0; fi
 
-    # CI: every check run and commit status but CodeRabbit's, on the head commit. (Through the
-    # API: some gh versions have no --json on `gh pr checks`.)
-    runs=$(gh api "repos/$repo/commits/$head/check-runs?per_page=100" \
-           -q '[.check_runs[] | select(.name | test("CodeRabbit|Codacy|coveralls") | not)] |
-               if length == 0 then "none"
-               elif any(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out"
-                        or .conclusion == "action_required") then "fail"
-               elif any(.status != "completed") then "pending" else "pass" end' 2>/dev/null || echo "pending")
-    stats=$(gh api "repos/$repo/commits/$head/status" \
-            -q '[.statuses[] | select(.context | test("CodeRabbit|Codacy|coveralls") | not)] |
-                if length == 0 then "none"
-                elif any(.state == "failure" or .state == "error") then "fail"
-                elif any(.state == "pending") then "pending" else "pass" end' 2>/dev/null || echo "pending")
+    # CI: every check run and commit status but CodeRabbit's, on the head commit, across every
+    # page. (Through the API: some gh versions have no --json on `gh pr checks`.) --jq runs once
+    # per page, so each prints one line per item and the lines are classified together. A failed
+    # query is pending, never a pass.
+    # A check run from GitHub Actions must be among them: another app's check run alone is not CI.
+    if run_lines=$(gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
+                   -q '.check_runs[] | select(.name | test("CodeRabbit|Codacy|coveralls") | not)
+                       | "\(.app.slug) \(.status) \(.conclusion)"' 2>/dev/null); then
+        runs=$(printf '%s\n' "$run_lines" | awk 'NF == 0 { next }
+            { n++ } $1 == "github-actions" { actions++ }
+            $3 ~ /^(failure|cancelled|timed_out|action_required)$/ { fail = 1 }
+            $2 != "completed" { pending = 1 }
+            END { if (fail) print "fail"; else if (!n || !actions) print "none";
+                  else if (pending) print "pending"; else print "pass" }')
+    else
+        runs=pending
+    fi
+    if stat_lines=$(gh api --paginate "repos/$repo/commits/$head/statuses?per_page=100" \
+                    -q '.[] | select(.context | test("CodeRabbit|Codacy|coveralls") | not) | "\(.context)\t\(.state)"' 2>/dev/null); then
+        # The statuses endpoint lists every update, newest first: keep each context's latest.
+        stats=$(printf '%s\n' "$stat_lines" | awk -F'\t' 'NF < 2 || seen[$1]++ { next }
+            { n++ } $2 == "failure" || $2 == "error" { fail = 1 } $2 == "pending" { pending = 1 }
+            END { if (fail) print "fail"; else if (!n) print "none";
+                  else if (pending) print "pending"; else print "pass" }')
+    else
+        stats=pending
+    fi
     # Green only when both sources said so: an empty or failed query is not a pass (on 2026-11-16
     # one fell through to `pass` while a Windows job was still running).
     case "$runs/$stats" in
@@ -114,7 +134,7 @@ while :; do
         *) ci=pending ;;
     esac
     if [ "$ci" = "fail" ]; then
-        failed=$( { gh api "repos/$repo/commits/$head/check-runs?per_page=100" \
+        failed=$( { gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
                       -q '.check_runs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name'
                     gh api "repos/$repo/commits/$head/status" \
                       -q '.statuses[] | select(.state == "failure" or .state == "error") | .context'; } 2>/dev/null | paste -sd,)
@@ -124,22 +144,27 @@ while :; do
     # CodeRabbit: has a review covered the head commit, and did it find anything?
     # A review of the head: one with a body. CodeRabbit's replies on a thread are review objects
     # too, with an empty body, and they cover nothing.
-    reviewed=$(gh api "repos/$repo/pulls/$pr/reviews" --paginate \
-               -q "[.[] | select(.user.login | test(\"coderabbit\")) | select(.commit_id == \"$head\") | select((.body // \"\") != \"\")] | length" 2>/dev/null || echo 0)
-    covered=$(gh api "repos/$repo/issues/$pr/comments" --paginate \
-              -q '.[] | select(.user.login | test("coderabbit")) | .body' 2>/dev/null \
+    # --jq runs once per page, so each query prints one line per item. A failed query means
+    # the findings are unknown: wait and look again rather than call the PR clean.
+    head_reviews=$(gh api "repos/$repo/pulls/$pr/reviews?per_page=100" --paginate \
+               -q ".[] | select(.user.login == \"$BOT\") | select(.commit_id == \"$head\") | select((.body // \"\") != \"\") | .body | @json" 2>/dev/null) \
+        || { sleep "$interval"; continue; }
+    reviewed=$(printf '%s' "$head_reviews" | grep -c . || true)
+    covered=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
+              -q ".[] | select(.user.login == \"$BOT\") | .body" 2>/dev/null \
               | grep -o '"coveredCommitId":"[0-9a-f]*"' | tail -1 | grep -o '[0-9a-f]\{40\}')
     cr="none"
     if [ "${reviewed:-0}" -gt 0 ] || [ "$covered" = "$head" ]; then
-        # The head review's findings, by count_findings (below): "<all> <outside the diff>".
-        read -r actionable outside < <(gh api "repos/$repo/pulls/$pr/reviews" --paginate \
-                     -q "[.[] | select(.user.login | test(\"coderabbit\")) | select(.commit_id == \"$head\") | select((.body // \"\") != \"\") | .body] | last // \"\"" 2>/dev/null \
+        # The latest head review's findings, by count_findings (above): "<all> <outside the diff>".
+        read -r actionable outside < <(printf '%s\n' "$head_reviews" | grep . | tail -1 \
+                     | python3 -c 'import json, sys; line = sys.stdin.read().strip(); print(json.loads(line) if line else "")' \
                      | count_findings)
         # In case the format changes again, its top-level inline comments on the head commit count too.
         # Findings only outside the diff have no inline comment: the body's count is their only trace.
-        inline=$(gh api "repos/$repo/pulls/$pr/comments" --paginate \
-                 -q "[.[] | select(.user.login | test(\"coderabbit\")) | select(.original_commit_id == \"$head\") | select(.in_reply_to_id == null)] | length" 2>/dev/null \
-                 | paste -sd+ | bc 2>/dev/null)
+        inline=$(gh api "repos/$repo/pulls/$pr/comments?per_page=100" --paginate \
+                 -q ".[] | select(.user.login == \"$BOT\") | select(.original_commit_id == \"$head\") | select(.in_reply_to_id == null) | .id" 2>/dev/null) \
+            || { sleep "$interval"; continue; }
+        inline=$(printf '%s' "$inline" | grep -c . || true)
         actionable=$(( ${actionable:-0} + ${inline:-0} ))
         if [ "${actionable:-0}" -gt 0 ]; then echo "CR_FINDINGS head=$short actionable=$actionable outside=${outside:-0} ci=$ci"; exit 0; fi
         cr="clean"
@@ -165,7 +190,7 @@ while i < len(text):                       # --paginate concatenates one JSON ar
     page, i = dec.raw_decode(text, i)
     comments += page
 def t(c, k): return datetime.strptime(c[k], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-cr = [c for c in comments if "coderabbit" in c["user"]["login"]]
+cr = [c for c in comments if c["user"]["login"] == "coderabbitai[bot]"]
 limits = sorted((c for c in cr if "Review limit reached" in c["body"]), key=lambda c: t(c, "updated_at"))
 at, wait, cost = 0, 0, "-"
 if limits:

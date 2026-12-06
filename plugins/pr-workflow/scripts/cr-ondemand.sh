@@ -35,7 +35,7 @@ done
 head=$(gh pr view "$pr" --repo "$repo" --json headRefOid -q .headRefOid 2>/dev/null) || { echo "cannot read PR $pr" >&2; exit 1; }
 # The newest CodeRabbit comment that offers the on-demand review.
 row=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" \
-      -q '[.[] | select(.user.login | test("coderabbit")) | select(.body | test("Run on-demand review"))] | last | select(.) | .id' 2>/dev/null)
+      -q '[.[] | select(.user.login == "coderabbitai[bot]") | select(.body | test("Run on-demand review"))] | last | select(.) | .id' 2>/dev/null)
 [ -n "$row" ] || { echo "NO_OFFER reason=no_limit_comment"; exit 4; }
 body=$(gh api "repos/$repo/issues/comments/$row" -q .body 2>/dev/null) || { echo "cannot read comment $row" >&2; exit 1; }
 

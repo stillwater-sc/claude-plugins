@@ -21,7 +21,7 @@ Given a GitHub issue number, drive the full lifecycle: analyze, plan, implement,
 Retrieve the issue details:
 
 ```bash
-ISSUE_NUMBER="${ARGUMENTS:-}"
+ISSUE_NUMBER="$ARGUMENTS"
 if ! printf '%s\n' "$ISSUE_NUMBER" | grep -Eq '^[0-9]+$'; then
   echo "Error: issue number must be a numeric ID (got: '$ISSUE_NUMBER')." >&2
   exit 1
@@ -69,7 +69,7 @@ Based on the analysis, classify the issue complexity:
 | Complexity | Criteria | Approach |
 |-----------|----------|----------|
 | **Trivial** | Typo, missing include, one-line fix | Implement directly |
-| **Moderate** | New function, algorithm fix, test addition (1-3 files) | Implement with user confirmation |
+| **Moderate** | New function, algorithm fix, test addition (1-3 files) | Implement; the user can object to the plan |
 | **Significant** | Cross-type change, new subsystem (4+ files) | Present detailed plan, ask before implementing |
 | **Epic** | Major feature, multi-PR effort | Present roadmap, suggest breakdown into sub-issues |
 
@@ -131,7 +131,9 @@ Derive a short kebab-case slug from the issue title (e.g., "cfloat fdp wrong res
 ```bash
 # SHORT_DESC derived from the issue title, e.g. "cfloat-fdp-wrong-result"
 BRANCH_NAME="fix/issue-$ARGUMENTS-$SHORT_DESC"
-git checkout -b "$BRANCH_NAME" main
+BASE=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)
+git fetch origin "$BASE"
+git checkout -b "$BRANCH_NAME" "origin/$BASE"
 ```
 
 Use `fix/` prefix for bugs, `feat/` for features/enhancements.
@@ -232,7 +234,9 @@ the full-cycle skill (`${CLAUDE_PLUGIN_ROOT}/skills/full-cycle/SKILL.md`).
 
 ```bash
 coderabbit usage
-coderabbit review --agent --committed --base main --fresh   # never --use-credits
+coderabbit review --agent --committed --base "$BASE" --fresh   # never --use-credits
+# Fixed a finding? Commit the fix (step 6a), then review again if the allowance permits.
+git status --short                # nothing left uncommitted before the push
 git push -u origin "$BRANCH_NAME"
 ```
 
@@ -260,7 +264,7 @@ gh pr create --draft --title "fix(TYPE): short description" --body "$(cat <<'EOF
 - [ ] Fast CI passes (gcc + clang CI_LITE)
 - [ ] CodeRabbit review resolved
 
-Resolves #NNN
+Resolves #NNN   (Relates to #NNN for a partial fix or an Epic, as in the commit)
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 EOF
@@ -281,7 +285,8 @@ one an hour). Leaving PRs in draft is what stalled the review cycle before.
   the fast tier passes, as above.
 
 ```bash
-grep -rln "draft" .github/workflows/ || gh pr ready "$PR_NUMBER"
+# Only a workflow condition on the draft flag counts, not the word in a comment or step name.
+grep -rlE "pull_request\.draft|\.draft *(==|!=)" .github/workflows/ || gh pr ready "$PR_NUMBER"
 ```
 
 Then hand the PR to the review loop: `/full-cycle PPP` (or follow
