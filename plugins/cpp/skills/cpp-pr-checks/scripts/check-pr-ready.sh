@@ -79,6 +79,18 @@ load_gate() {
 }
 
 git rev-parse --verify --quiet "$BASE_REF" >/dev/null || { echo "unknown base: $BASE_REF" >&2; exit 2; }
+# Diff against the merge base, so commits that reached the base after the branch started are
+# not counted as this change. The diffs include uncommitted edits to tracked files.
+BASE=$(git merge-base "$BASE_REF" HEAD) || { echo "no merge base with $BASE_REF" >&2; exit 2; }
+
+CXX_GLOBS=('*.cpp' '*.cxx' '*.cc' '*.hpp' '*.hxx' '*.h' '*.ipp')
+# git diff does not show untracked files, so a new file would escape both lint stages.
+mapfile -t untracked < <(git ls-files --others --exclude-standard -- "${CXX_GLOBS[@]}")
+if [[ ${#untracked[@]} -gt 0 ]]; then
+  echo "untracked C++ files, which the checks cannot see: ${untracked[*]}" >&2
+  echo "add them first (git add, or git add -N to mark the intent only)" >&2
+  exit 2
+fi
 
 # 1-2. Configure and build.
 build() {
@@ -112,33 +124,31 @@ else
   fail "ctest${TESTS:+ -R $TESTS}"
 fi
 
-CXX_GLOBS=('*.cpp' '*.cxx' '*.cc' '*.hpp' '*.hxx' '*.h' '*.ipp')
-
 # 4. clang-format on the changed lines.
-echo "=== clang-format (changed lines vs $BASE_REF) ==="
+echo "=== clang-format (changed lines vs $BASE_REF, merge base ${BASE:0:10}) ==="
 if [[ ! -f .clang-format ]]; then
   skip "clang-format: no .clang-format in the repository"
 elif ! command -v clang-format-diff >/dev/null || ! command -v clang-format >/dev/null; then
   fail "clang-format: clang-format or clang-format-diff not found"
-elif [[ -z "$(git diff --name-only "$BASE_REF" -- "${CXX_GLOBS[@]}")" ]]; then
+elif [[ -z "$(git diff --name-only "$BASE" -- "${CXX_GLOBS[@]}")" ]]; then
   skip "clang-format: no C++ files changed"
 else
   # clang-format-diff exits 1 when it prints a formatting diff, and also when it fails.
-  fmt_diff=$(git diff -U0 --no-color "$BASE_REF" -- "${CXX_GLOBS[@]}" | clang-format-diff -p1)
+  fmt_diff=$(git diff -U0 --no-color "$BASE" -- "${CXX_GLOBS[@]}" | clang-format-diff -p1)
   fmt_rc=$?
   if [[ $fmt_rc -eq 0 && -z "$fmt_diff" ]]; then
     ok "clang-format"
   elif [[ $fmt_rc -le 1 && "$fmt_diff" == *"(after formatting)"* ]]; then
     echo "$fmt_diff"
-    fail "clang-format: changed lines need formatting (apply with: git diff -U0 $BASE_REF | clang-format-diff -p1 -i)"
+    fail "clang-format: changed lines need formatting (apply with: git diff -U0 $BASE | clang-format-diff -p1 -i)"
   else
     fail "clang-format: clang-format-diff failed (exit $fmt_rc)"
   fi
 fi
 
 # 5. clang-tidy on the changed sources, warnings on changed lines only.
-echo "=== clang-tidy (changed sources vs $BASE_REF) ==="
-mapfile -t changed_src < <(git diff --name-only --diff-filter=ACMR "$BASE_REF" -- '*.cpp' '*.cxx' '*.cc')
+echo "=== clang-tidy (changed sources vs merge base ${BASE:0:10}) ==="
+mapfile -t changed_src < <(git diff --name-only --diff-filter=ACMR "$BASE" -- '*.cpp' '*.cxx' '*.cc')
 if [[ ! -f .clang-tidy ]]; then
   skip "clang-tidy: no .clang-tidy in the repository"
 elif ! command -v clang-tidy >/dev/null; then
@@ -150,14 +160,17 @@ elif [[ ! -f "$BUILD_DIR/compile_commands.json" ]]; then
 else
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  # clang-tidy exits nonzero on errors, including WarningsAsErrors on unchanged lines, so a
-  # nonzero exit is a failure only when it printed no diagnostics at all (it did not run).
-  clang-tidy -p "$BUILD_DIR" --quiet "${changed_src[@]}" >"$tmp/tidy" 2>"$tmp/tidy.err"
+  # --header-filter: warnings in headers are reported (the changed-line filter keeps only the
+  # changed ones). --warnings-as-errors: warnings never set the exit status, so a nonzero exit
+  # means clang-tidy could not analyze a file (a compile error), wherever it is.
+  clang-tidy -p "$BUILD_DIR" --quiet --header-filter='.*' --warnings-as-errors='-*' \
+    "${changed_src[@]}" >"$tmp/tidy" 2>"$tmp/tidy.err"
   tidy_rc=$?
-  git diff -U0 --no-color "$BASE_REF" -- "${CXX_GLOBS[@]}" >"$tmp/ranges"
-  if [[ $tidy_rc -ne 0 ]] && ! grep -qE ': (warning|error): ' "$tmp/tidy"; then
-    cat "$tmp/tidy.err" >&2
-    fail "clang-tidy: exited $tidy_rc without diagnostics (it did not run)"
+  git diff -U0 --no-color "$BASE" -- "${CXX_GLOBS[@]}" >"$tmp/ranges"
+  if [[ $tidy_rc -ne 0 ]]; then
+    grep -E ': error: ' "$tmp/tidy" | head -20
+    tail -5 "$tmp/tidy.err" >&2
+    fail "clang-tidy: exited $tidy_rc, could not analyze the changed sources"
   elif ! on_changed=$(python3 - "$tmp/tidy" "$tmp/ranges" "$(pwd)" <<'EOF'
 import os, re, sys
 tidy, ranges, root = sys.argv[1:4]
@@ -190,7 +203,10 @@ fi
 if [[ "$RUN_ASAN" -eq 1 ]]; then
   echo "=== asan ==="
   asan_dir="${BUILD_DIR}-asan"
-  if { [[ -f "$asan_dir/CMakeCache.txt" ]] || cmake -S . -B "$asan_dir" -G Ninja \
+  if [[ -f "$asan_dir/CMakeCache.txt" ]] \
+     && ! grep -qE '^CMAKE_CXX_FLAGS(:[A-Z]+)?=.*-fsanitize=address' "$asan_dir/CMakeCache.txt"; then
+    fail "asan: $asan_dir exists but is not configured with -fsanitize=address"
+  elif { [[ -f "$asan_dir/CMakeCache.txt" ]] || cmake -S . -B "$asan_dir" -G Ninja \
          -DCMAKE_BUILD_TYPE=RelWithDebInfo \
          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
          -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \

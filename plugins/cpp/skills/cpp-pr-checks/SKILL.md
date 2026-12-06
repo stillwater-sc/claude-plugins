@@ -15,6 +15,11 @@ Run from the repository root:
 
 Pass `$ARGUMENTS` through when the user gave any.
 
+The change is everything between the merge base with `--base` (default `origin/main`) and the
+working tree: commits on the branch and uncommitted edits to tracked files. New files must be
+added first (`git add`, or `git add -N` to mark the intent only); the script stops when it finds
+untracked C++ files, since neither lint stage could see them.
+
 ## Choosing the arguments
 
 - **Build directory:** reuse the repository's existing one (`build-ci`, `build`, `build_clang`, ...)
@@ -35,9 +40,12 @@ Each stage ends `[OK]`, `[FAIL]` or `[SKIP]` with its reason, and the summary li
 - **clang-format** checks only the lines the change adds or modifies: the repositories are not
   formatted to their `.clang-format` as a whole. Apply its fixes with the command it prints, and
   do not reformat lines the change does not touch.
-- **clang-tidy** runs on the changed `.cpp` files and reports only the warnings on changed lines,
-  in any file, so a changed header is covered through the sources that include it. A header-only
-  change with no changed source is a `[SKIP]`, not a pass.
+- **clang-tidy** runs on the changed `.cpp` files with every header's warnings enabled, and
+  reports only the warnings on changed lines, in any file, so a changed header is covered through
+  the changed sources that include it. A header-only change with no changed source is a `[SKIP]`,
+  not a pass. A compile error anywhere fails the stage, since the analysis did not complete.
+- **asan** builds `<dir>-asan`, and refuses to reuse a directory there that was not configured
+  with `-fsanitize=address`.
 - A `[SKIP]` for a missing `.clang-format` or `.clang-tidy` means the repository has no such
   gate.
 
