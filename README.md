@@ -6,6 +6,7 @@ published as the `stillwater-plugins` marketplace.
 | Plugin | What it does |
 |---|---|
 | [`qa-sweep`](plugins/qa-sweep/README.md) | Daily QA sweep of a C++ or Python repository: build and test, review the commits since the last sweep, a rotating deep pass with sanitizers, and one GitHub issue with the findings. |
+| [`pr-workflow`](plugins/pr-workflow/README.md) | Issue to merged PR with CodeRabbit as the reviewer: resolve an issue, drive the PR through CI and review with a background watcher, merge on a strict rule, wrap up. |
 
 ## Using the marketplace
 
@@ -27,6 +28,7 @@ plugins/<name>/                   one directory per plugin
   .claude-plugin/plugin.json
   skills/<skill>/SKILL.md
   agents/<agent>.md
+  scripts/                        scripts the plugin's skills run
 scripts/                          sync scripts for repositories that run a plugin on a schedule
 ```
 

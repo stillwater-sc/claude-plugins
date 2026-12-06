@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# pr-watch.sh — wait on a GitHub PR until something needs the agent, then exit and say what.
+#
+# Usage: pr-watch.sh <pr> [--repo owner/name] [--interval 60] [--timeout 10800] [--limit-seen | --requested]
+#
+# Run it in the background (Bash run_in_background); its exit is the agent's wake-up, so the
+# agent reacts within one interval instead of on a long timer. It never posts anything: no
+# review requests, and never CodeRabbit's billed on-demand review (cr-ondemand.sh does that).
+#
+# It exits as soon as one of these holds, printing one line "EVENT key=value ...":
+#   CLOSED        the PR was merged or closed
+#   CI_FAILED     a check other than CodeRabbit failed on the head commit
+#   CR_FINDINGS   CodeRabbit reviewed the head commit and posted actionable comments
+#   CR_LIMIT      CodeRabbit hit its included-review limit; wait_min= is the minutes left (its
+#                 "wait N minutes / N seconds", plus a minute). refused=1: it refused the last
+#                 "@coderabbitai review" as rate limited, which ends a --requested watch too.
+#                 cost= is CodeRabbit's price for the usage-billed on-demand review of the head
+#                 ("-": none offered); cr-ondemand.sh (beside this script) requests it within budget.
+#                 With --limit-seen the watcher does not exit on it again, but keeps watching
+#                 (CI, a review) until the wait has passed:
+#   CR_AVAILABLE  the limit's wait has passed and the head commit is still unreviewed: request
+#                 the included review ("@coderabbitai review") once, then watch with --requested,
+#                 which waits for that review instead of reporting CR_AVAILABLE again
+#   READY_CHANGED the PR moved between draft and ready (e.g. the user promoted it)
+#   SETTLED       CI is green and CodeRabbit has reviewed the head commit with nothing actionable
+#   CR_NEEDED     CI is green, CodeRabbit has not reviewed the head, and the PR is a draft
+#                 (CodeRabbit does not auto-review drafts unless .coderabbit.yaml says so)
+#   CONFLICT      the PR conflicts with its base: GitHub runs no pull_request CI on it, so
+#                 bring the base in with a merge (never a force-push) and push
+#   NO_CI         no CI check run on the head commit for 10 minutes (and no conflict): a
+#                 workflow that did not trigger. A status alone (snyk) is not CI.
+#   TIMEOUT       nothing settled within --timeout
+# Exit status is 0 for every event except TIMEOUT (2) and usage errors (1).
+set -u
+
+# CodeRabbit's GitHub App account. Matched exactly: a user whose login merely contains
+# "coderabbit" could otherwise post text that passes for a review.
+BOT='coderabbitai[bot]'
+
+pr="${1:-}"; shift || true
+repo=""; interval=60; timeout=10800; limit_seen=0; requested=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repo) repo="$2"; shift 2 ;;
+        --interval) interval="$2"; shift 2 ;;
+        --timeout) timeout="$2"; shift 2 ;;
+        --limit-seen) limit_seen=1; shift ;;
+        --requested) requested=1; limit_seen=1; shift ;;
+        *) echo "pr-watch: unknown option $1" >&2; exit 1 ;;
+    esac
+done
+if ! printf '%s' "$pr" | grep -Eq '^[0-9]+$'; then
+    echo "usage: pr-watch.sh <pr> [--repo owner/name] [--interval 60] [--timeout 10800]" >&2
+    exit 1
+fi
+[ -n "$repo" ] || repo=$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)
+[ -n "$repo" ] || { echo "pr-watch: not in a GitHub repository (pass --repo)" >&2; exit 1; }
+
+start=$(date +%s)
+first_draft=""
+# A CodeRabbit review body's findings, on stdin: prints "<all> <outside the diff>".
+#   The format since 2026-12: under "## Actionable comments", one <summary> per kind, a badge and its count:
+#     <summary><sub><picture>... alt="Minor" ... /></picture></sub> 2</summary>
+#     <summary><sub><picture>... alt="Outside diff" ... /></picture></sub> 1</summary>
+#   Before: "Actionable comments posted: N" (or "posted (N)") and "Outside diff range comments (N)".
+# Only the Actionable section counts, so nitpicks (a section of their own) never do. A finding outside the
+# diff has no inline comment, so this count is its only trace (#750: one passed as SETTLED before this).
+count_findings() {
+    python3 -c '
+import re, sys
+body = sys.stdin.read()
+total = outside = 0
+m = re.search(r"^#+ *Actionable comments\b(.*?)(?=^#+ |\Z)", body, re.S | re.M)
+if m:
+    for kind, n in re.findall(r"alt=\"([^\"]+)\"[^<]*/>\s*(?:</picture>)?\s*(?:</sub>)?\s*(\d+)\s*</summary>", m.group(1)):
+        total += int(n)
+        outside += int(n) if kind.lower().startswith("outside diff") else 0
+for n in re.findall(r"Actionable comments posted:? *\(?(\d+)", body):
+    total += int(n)
+for n in re.findall(r"Outside diff range comments \((\d+)\)", body):
+    total += int(n)
+    outside += int(n)
+print(total, outside)
+'
+}
+
+while :; do
+    # Checked first, so the retry paths below (a failed API read) also end at the deadline.
+    if [ $(( $(date +%s) - start )) -ge "$timeout" ]; then
+        echo "TIMEOUT head=${short:--} ci=${ci:-unknown} cr=${cr:-unknown}"; exit 2
+    fi
+    info=$(gh pr view "$pr" --repo "$repo" --json state,isDraft,headRefOid,mergeable \
+           -q '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeable)"' 2>/dev/null) || {
+        sleep "$interval"; continue; }
+    read -r state draft head mergeable <<<"$info"
+    short=${head:0:7}
+    if [ "$state" != "OPEN" ]; then echo "CLOSED state=$state head=$short"; exit 0; fi
+    [ -n "$first_draft" ] || first_draft="$draft"
+    if [ "$draft" != "$first_draft" ]; then echo "READY_CHANGED draft=$draft head=$short"; exit 0; fi
+    # A conflicting PR gets no pull_request CI at all (2026-11-16: #446 sat an hour with none, and
+    # the watcher called it settled on a snyk status alone).
+    if [ "$mergeable" = "CONFLICTING" ]; then echo "CONFLICT head=$short"; exit 0; fi
+
+    # CI: every check run and commit status but CodeRabbit's, on the head commit, across every
+    # page. (Through the API: some gh versions have no --json on `gh pr checks`.) --jq runs once
+    # per page, so each prints one line per item and the lines are classified together. A failed
+    # query is pending, never a pass.
+    # A check run from GitHub Actions must be among them: another app's check run alone is not CI.
+    if run_lines=$(gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
+                   -q '.check_runs[] | select(.name | test("CodeRabbit|Codacy|coveralls") | not)
+                       | "\(.app.slug) \(.status) \(.conclusion)"' 2>/dev/null); then
+        runs=$(printf '%s\n' "$run_lines" | awk 'NF == 0 { next }
+            { n++ } $1 == "github-actions" { actions++ }
+            $2 == "completed" && $3 !~ /^(success|skipped|neutral)$/ { fail = 1 }   # stale, failure, ...
+            $2 != "completed" { pending = 1 }
+            END { if (fail) print "fail"; else if (!n || !actions) print "none";
+                  else if (pending) print "pending"; else print "pass" }')
+    else
+        runs=pending
+    fi
+    if stat_lines=$(gh api --paginate "repos/$repo/commits/$head/statuses?per_page=100" \
+                    -q '.[] | select(.context | test("CodeRabbit|Codacy|coveralls") | not) | "\(.context)\t\(.state)"' 2>/dev/null); then
+        # The statuses endpoint lists every update, newest first: keep each context's latest.
+        stats=$(printf '%s\n' "$stat_lines" | awk -F'\t' 'NF < 2 || seen[$1]++ { next }
+            { n++ } $2 == "failure" || $2 == "error" { fail = 1 } $2 == "pending" { pending = 1 }
+            END { if (fail) print "fail"; else if (!n) print "none";
+                  else if (pending) print "pending"; else print "pass" }')
+    else
+        stats=pending
+    fi
+    # Green only when both sources said so: an empty or failed query is not a pass (on 2026-11-16
+    # one fell through to `pass` while a Windows job was still running).
+    case "$runs/$stats" in
+        fail/*|*/fail) ci=fail ;;
+        pass/pass|pass/none) ci=pass ;;
+        none/*) ci=none ;;                  # no check run on the head: a status alone is not CI
+        *) ci=pending ;;
+    esac
+    if [ "$ci" = "fail" ]; then
+        failed=$( { gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
+                      -q '.check_runs[] | select(.status == "completed" and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name'
+                    gh api "repos/$repo/commits/$head/status" \
+                      -q '.statuses[] | select(.state == "failure" or .state == "error") | .context'; } 2>/dev/null | paste -sd,)
+        echo "CI_FAILED head=$short checks=${failed// /_}"; exit 0
+    fi
+
+    # CodeRabbit: has a review covered the head commit, and did it find anything?
+    # A review of the head: one with a body. CodeRabbit's replies on a thread are review objects
+    # too, with an empty body, and they cover nothing.
+    # --jq runs once per page, so each query prints one line per item. A failed query means
+    # the findings are unknown: wait and look again rather than call the PR clean.
+    head_reviews=$(gh api "repos/$repo/pulls/$pr/reviews?per_page=100" --paginate \
+               -q ".[] | select(.user.login == \"$BOT\") | select(.commit_id == \"$head\") | select((.body // \"\") != \"\") | .body | @json" 2>/dev/null) \
+        || { sleep "$interval"; continue; }
+    reviewed=$(printf '%s' "$head_reviews" | grep -c . || true)
+    covered=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
+              -q ".[] | select(.user.login == \"$BOT\") | .body" 2>/dev/null \
+              | grep -o '"coveredCommitId":"[0-9a-f]*"' | tail -1 | grep -o '[0-9a-f]\{40\}')
+    cr="none"
+    # An incremental review with nothing new posts no review object, only the summary's
+    # coveredCommitId. The summary can be updated a moment before the review is posted, so
+    # coverage without a review counts only when the next poll still finds no review.
+    if [ "${reviewed:-0}" -eq 0 ] && [ "$covered" = "$head" ] && [ "${covered_once:-}" != "$head" ]; then
+        covered_once=$head; sleep "$interval"; continue
+    fi
+    if [ "${reviewed:-0}" -gt 0 ] || [ "$covered" = "$head" ]; then
+        # The latest head review's findings, by count_findings (above): "<all> <outside the diff>".
+        read -r actionable outside < <(printf '%s\n' "$head_reviews" | grep . | tail -1 \
+                     | python3 -c 'import json, sys; line = sys.stdin.read().strip(); print(json.loads(line) if line else "")' \
+                     | count_findings)
+        # In case the format changes again, its top-level inline comments on the head commit count too.
+        # Findings only outside the diff have no inline comment: the body's count is their only trace.
+        inline=$(gh api "repos/$repo/pulls/$pr/comments?per_page=100" --paginate \
+                 -q ".[] | select(.user.login == \"$BOT\") | select(.original_commit_id == \"$head\") | select(.in_reply_to_id == null) | .id" 2>/dev/null) \
+            || { sleep "$interval"; continue; }
+        inline=$(printf '%s' "$inline" | grep -c . || true)
+        actionable=$(( ${actionable:-0} + ${inline:-0} ))
+        if [ "${actionable:-0}" -gt 0 ]; then echo "CR_FINDINGS head=$short actionable=$actionable outside=${outside:-0} ci=$ci"; exit 0; fi
+        cr="clean"
+    else
+        # CodeRabbit's limit: its "Review limit reached" comment (edited in place) says how long to
+        # wait, in minutes and/or seconds, from when it was last updated. A request it refused
+        # ("Review rate limited") is a limit too, even with --requested.
+        # One pass over the PR's comments (python3: no jq here). Prints three fields:
+        #   the limit comment's update time (epoch, 0: none), its wait in seconds, whether
+        #   CodeRabbit refused a review request made after the last one, and the on-demand
+        #   review's price ("costs up to $X"; "-" when none is offered).
+        read -r limit_at wait_s refused cost < <(gh api "repos/$repo/issues/$pr/comments" --paginate 2>/dev/null | HEAD="$head" python3 -c '
+import json, os, re, sys
+from datetime import datetime, timezone
+HEAD = os.environ.get("HEAD", "-")
+text = sys.stdin.read()
+comments = []
+dec = json.JSONDecoder()
+i = 0
+while i < len(text):                       # --paginate concatenates one JSON array per page
+    while i < len(text) and text[i].isspace(): i += 1
+    if i >= len(text): break
+    page, i = dec.raw_decode(text, i)
+    comments += page
+def t(c, k): return datetime.strptime(c[k], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+cr = [c for c in comments if c["user"]["login"] == "coderabbitai[bot]"]
+limits = sorted((c for c in cr if "Review limit reached" in c["body"]), key=lambda c: t(c, "updated_at"))
+at, wait, cost = 0, 0, "-"
+if limits:
+    c = limits[-1]
+    at = int(t(c, "updated_at"))
+    # The price is per head commit: take it from the comment whose on-demand offer is for this
+    # head (several limit comments can exist, each for an earlier head); none: "-".
+    cost = "-"
+    for o in reversed(limits):
+        if HEAD in o["body"]:
+            p = re.search(r"costs up to \$([0-9]+(?:\.[0-9]+)?)", o["body"])
+            cost = p.group(1) if p else "-"
+            break
+    m = re.search(r"wait (?:(\d+) minutes?)?(?: and )?(?:(\d+) seconds?)?", c["body"])
+    wait = (int(m.group(1) or 0) * 60 + int(m.group(2) or 0)) if m else 0
+    wait = wait or 3600
+asks = [t(c, "created_at") for c in comments if c["body"].strip().startswith("@coderabbitai review")]
+last_ask = max(asks) if asks else 0
+# A refusal answers a request: with no "@coderabbitai review" on the PR (a review bought through the
+# on-demand box, cr-ondemand.sh), there is nothing to refuse, and the text of an old comment is not one.
+# (No apostrophes in this block: it is a single-quoted bash argument.)
+refused = bool(asks) and any(t(c, "created_at") > last_ask and re.search(r"rate limited", c["body"], re.I) and not re.search(r"Already reviewed", c["body"]) for c in cr)
+print(at, wait, int(refused), cost)
+' 2>/dev/null || echo "0 0 0 -")
+        if [ "${limit_at:-0}" -gt 0 ]; then
+            left_s=$(( limit_at + wait_s + 60 - $(date +%s) ))       # a minute's margin
+            left=$(( (left_s + 59) / 60 ))
+            if [ "$requested" = "1" ] && [ "${refused:-0}" -gt 0 ]; then
+                echo "CR_LIMIT head=$short wait_min=$(( left > 0 ? left : 1 )) ci=$ci refused=1 cost=${cost:--}"; exit 0
+            fi
+            if [ "$left_s" -gt 0 ]; then
+                if [ "$limit_seen" != "1" ]; then echo "CR_LIMIT head=$short wait_min=$left ci=$ci cost=${cost:--}"; exit 0; fi
+            elif [ "$requested" != "1" ]; then
+                echo "CR_AVAILABLE head=$short ci=$ci"; exit 0
+            fi
+        fi
+    fi
+
+    if [ "$ci" = "none" ]; then
+        [ "${none_head:-}" = "$head" ] || { none_head=$head; none_since=$(date +%s); }
+        if [ $(( $(date +%s) - none_since )) -ge 600 ]; then echo "NO_CI head=$short mergeable=$mergeable"; exit 0; fi
+    fi
+    if [ "$ci" = "pass" ]; then
+        if [ "$cr" = "clean" ]; then echo "SETTLED head=$short ci=$ci"; exit 0; fi
+        if [ "$draft" = "true" ]; then echo "CR_NEEDED head=$short ci=$ci draft=true"; exit 0; fi
+    fi
+    sleep "$interval"
+done
