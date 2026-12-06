@@ -240,15 +240,24 @@ public:
 ```
 
 ### Invariant as Concept (C++20)
+A requires-expression obeys access control, so a concept cannot call the private
+`check_invariant()` above: `Invariant<Widget>` would be false. Keep the checker private and
+expose a read-only adapter for the concept:
 ```cpp
+class Widget {
+    bool check_invariant() const noexcept;  // private, as above
+public:
+    bool invariant_holds() const noexcept { return check_invariant(); }
+};
+
 template<typename T>
 concept Invariant = requires(const T& t) {
-    { t.check_invariant() } -> std::same_as<bool>;
+    { t.invariant_holds() } -> std::same_as<bool>;
 };
 
 template<Invariant T>
 void debug_validate(const T& obj) {
-    assert(obj.check_invariant());
+    assert(obj.invariant_holds());
 }
 ```
 

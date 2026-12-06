@@ -83,7 +83,9 @@ git rev-parse --verify --quiet "$BASE_REF" >/dev/null || { echo "unknown base: $
 # not counted as this change. The diffs include uncommitted edits to tracked files.
 BASE=$(git merge-base "$BASE_REF" HEAD) || { echo "no merge base with $BASE_REF" >&2; exit 2; }
 
-CXX_GLOBS=('*.cpp' '*.cxx' '*.cc' '*.hpp' '*.hxx' '*.h' '*.ipp')
+CXX_GLOBS=('*.cpp' '*.cxx' '*.cc' '*.hpp' '*.hxx' '*.hh' '*.h' '*.ipp')
+# clang-format-diff skips extensions outside its default list (.ipp among them) unless told.
+FMT_IREGEX='.*\.(cpp|cxx|cc|hpp|hxx|hh|h|ipp)'
 # git diff does not show untracked files, so a new file would escape both lint stages.
 mapfile -t untracked < <(git ls-files --others --exclude-standard -- "${CXX_GLOBS[@]}")
 if [[ ${#untracked[@]} -gt 0 ]]; then
@@ -134,13 +136,13 @@ elif [[ -z "$(git diff --name-only "$BASE" -- "${CXX_GLOBS[@]}")" ]]; then
   skip "clang-format: no C++ files changed"
 else
   # clang-format-diff exits 1 when it prints a formatting diff, and also when it fails.
-  fmt_diff=$(git diff -U0 --no-color "$BASE" -- "${CXX_GLOBS[@]}" | clang-format-diff -p1)
+  fmt_diff=$(git diff -U0 --no-color "$BASE" -- "${CXX_GLOBS[@]}" | clang-format-diff -p1 -iregex "$FMT_IREGEX")
   fmt_rc=$?
   if [[ $fmt_rc -eq 0 && -z "$fmt_diff" ]]; then
     ok "clang-format"
   elif [[ $fmt_rc -le 1 && "$fmt_diff" == *"(after formatting)"* ]]; then
     echo "$fmt_diff"
-    fail "clang-format: changed lines need formatting (apply with: git diff -U0 $BASE | clang-format-diff -p1 -i)"
+    fail "clang-format: changed lines need formatting (apply with: git diff -U0 $BASE | clang-format-diff -p1 -i -iregex '$FMT_IREGEX')"
   else
     fail "clang-format: clang-format-diff failed (exit $fmt_rc)"
   fi
