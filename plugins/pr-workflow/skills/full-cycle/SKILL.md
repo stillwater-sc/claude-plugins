@@ -25,7 +25,8 @@ fires, act on the watcher's event and start the watcher again, until the PR is m
 | Event | Action |
 |---|---|
 | `CI_FAILED` | Read the failing job's log (`gh run view --log-failed`), fix the root cause, build and test locally (the repository's CLAUDE.md commands; C++: gcc, then clang), push. Watch again. |
-| `CR_FINDINGS` | Fetch the head commit's CR review: inline comments **and** the "Outside diff range" ones in the review body. Verify each against the code. Fix the valid ones, with a regression test that fails without the fix. Build and test locally, push, and reply to each finding: inline on its thread, and in a PR comment for the outside-diff ones. Skip an invalid finding with a reply saying why. Watch again. |
+| `CR_FINDINGS` | Fetch the head commit's CR review: inline comments **and** the "Outside diff range" ones in the review body. Verify each against the code. Fix the valid ones, with a regression test that fails without the fix. Build and test locally, push, and reply to each finding: inline on its thread; for the outside-diff ones, one PR comment that starts with `**Outside the diff**`, one line per finding (`` - `path:LINE`: ... ``). Reject an invalid finding with a reply that starts with `**Rejected**` and says why, with evidence (the code, a test, a doc); outside the diff: `` - `path:LINE`: **Rejected**: why ``. A rejection needs no commit. Watch again: the watcher counts only findings still open (`open=`), and only a `**Rejected**` reply closes one on the head. |
+| `CR_REPLIED replies=<ids>` | Every finding is answered, but CR replied on a thread after the answer. Read each reply. New evidence against a rejection: assess the finding again, and fix it if it now holds. An acknowledgement only ("Thanks for the update"): watch again with `--ack <ids>` (keep earlier `--ack` ids too). |
 | `CR_LIMIT wait_min=N cost=X` | Out of included reviews for N more minutes, or (`refused=1`) CR refused the last request as rate limited. If CI is green and the head has no CR review, run `${CLAUDE_PLUGIN_ROOT}/scripts/cr-ondemand.sh <PR>`: it ticks CR's "Run on-demand review" box only when CR's estimate (`costs up to $X`) is **2 US dollars or less** and the offer is for the current head (the user's budget, 2026-11-16). `REQUESTED`: watch with `--requested`. `OVER_BUDGET` or `NO_OFFER`: watch with `--limit-seen` for the included review. Prefer an included review that is due within a few minutes over a paid one. |
 | `CR_AVAILABLE` | The limit's wait has passed and CR has not reviewed the head commit. Post `@coderabbitai review` once. Watch again with `--requested`, which waits for that review. |
 | `CR_NEEDED` | A draft, CI green, and no CR review of the head commit. Promote it (`gh pr ready <PR>`): CR auto-reviews ready PRs. If the PR must stay a draft, post `@coderabbitai review` (at most once an hour). Watch again. |
@@ -39,11 +40,20 @@ fires, act on the watcher's event and start the watcher again, until the PR is m
 ## The merge rule
 
 Merge only when **all** hold on the PR's head commit:
-- every CI check except CodeRabbit's has passed, and CI ran on that commit: the PR's workflow
-  runs exist for its sha (`gh run list --branch <head>`), since a status such as snyk's alone is not CI;
+- every CI check except CodeRabbit's, Codacy's and Coveralls' has passed, and CI ran on that
+  commit: the PR's workflow runs exist for its sha (`gh run list --branch <head>`), since a status
+  such as snyk's alone is not CI. A failed Codacy or Coveralls check does not block a merge (the
+  user's decision, 2026-12-05);
 - CR has reviewed that commit (its review's `commit_id`, or its summary's `coveredCommitId`, is
-  the head), and that review posted no actionable comments, inline or outside the diff;
+  the head), and that review is clean: it posted no actionable comments, inline or outside the
+  diff, or every one it posted has been rejected with a reply. A finding rejected with a reply
+  releases the merge block without a new commit (the user's decision, 2026-12-05). A valid
+  finding is never answered by a reply alone: it needs the fix, which is a new commit and so a
+  new review;
 - every earlier CR finding has a reply.
+
+If CR answers a rejection with new evidence, assess it again before merging: a finding that turns
+out valid gets the fix.
 
 A push after CR's review needs a new review before the merge: CR reviews incrementally, and
 the watcher waits for it.
