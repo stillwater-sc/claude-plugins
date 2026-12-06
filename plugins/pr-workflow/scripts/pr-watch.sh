@@ -10,13 +10,15 @@
 #
 # It exits as soon as one of these holds, printing one line "EVENT key=value ...":
 #   CLOSED        the PR was merged or closed
-#   CI_FAILED     a check other than CodeRabbit failed on the head commit
-#   CR_FINDINGS   CodeRabbit reviewed the head commit and posted actionable comments that have no
-#                 answer yet. A finding is answered by a reply from anyone but CodeRabbit: inline,
-#                 on its thread; outside the diff, in a PR comment after the review. An answered
-#                 finding (fixed by a later push, or rejected with a reply) no longer blocks.
-#                 Outside-diff findings are answered by a PR comment that starts with
-#                 "**Outside the diff**" and has one "- " line per finding.
+#   CI_FAILED     a check failed on the head commit (CodeRabbit's, Codacy's and Coveralls'
+#                 checks never count: they do not block a merge)
+#   CR_FINDINGS   CodeRabbit reviewed the head commit and posted actionable comments that are
+#                 still open (open=N). A valid finding is closed by its fix: the push moves the
+#                 head. An invalid one is closed, with no new commit, by an explicit rejection
+#                 from anyone but CodeRabbit: inline, a reply on its thread that starts with
+#                 "**Rejected**"; outside the diff, a PR comment after the review that starts
+#                 with "**Outside the diff**", one line per finding:
+#                   - `path:LINE`: **Rejected**: why
 #   CR_REPLIED    every finding is answered, but CodeRabbit replied on a thread after the last
 #                 answer (replies=<ids>). Read each reply: if it brings new evidence, assess the
 #                 finding again; if it only acknowledges, watch again with --ack <ids>.
@@ -182,26 +184,30 @@ while :; do
                      | count_findings)
         reviewed_at=$(printf '%s' "$latest" \
                      | python3 -c 'import json, sys; l = sys.stdin.read().strip(); print(json.loads(l)["submitted_at"] if l else "")')
-        # Inline findings: CodeRabbit's top-level comments on the head commit. One is answered when
-        # anyone but CodeRabbit has replied on its thread (a rejection, or a note on the fix).
+        # Inline findings: CodeRabbit's top-level comments on the head commit. A valid finding is
+        # answered only by its fix, a push, which moves the head and so leaves this set. On the
+        # head, a finding is answered only by an explicit rejection: a reply from anyone but
+        # CodeRabbit that starts with "**Rejected**". "Will fix" answers nothing.
         threads=$(gh api "repos/$repo/pulls/$pr/comments?per_page=100" --paginate \
-                  -q '.[] | "\(.id) \(.in_reply_to_id // "-") \(.user.login) \(.original_commit_id)"' 2>/dev/null) \
+                  -q '.[] | "\(.id) \(.in_reply_to_id // "-") \(.user.login) \(.original_commit_id) \(.body | startswith("**Rejected**"))"' 2>/dev/null) \
             || { sleep "$interval"; continue; }
-        # A thread is contested when CodeRabbit replied after the last answer, unless that reply
-        # was acknowledged with --ack. Comment ids grow with time, so the larger id is the later.
+        # A thread is contested when CodeRabbit replied after the last answer on it, unless that
+        # reply was acknowledged with --ack. Every thread counts, on any commit: a rejection made
+        # before a push can still be challenged after it. Comment ids grow with time.
         read -r roots open_inline contested < <(printf '%s\n' "$threads" | awk -v bot="$BOT" -v head="$head" -v ack="$ack" '
             BEGIN { k = split(ack, a, ","); for (i = 1; i <= k; i++) if (a[i] != "") acked[a[i]] = 1 }
-            NF < 4 { next }
+            NF < 5 { next }
+            $2 == "-" && $3 == bot { anyroot[$1] = 1 }
             $2 == "-" && $3 == bot && $4 == head { root[$1] = 1; n++ }
             $2 != "-" && $3 != bot && $1 + 0 > answer[$2] + 0 { answer[$2] = $1 }
+            $2 != "-" && $3 != bot && $5 == "true" { rejected[$2] = 1 }
             $2 != "-" && $3 == bot && $1 + 0 > crlast[$2] + 0 { crlast[$2] = $1 }
             END {
+                for (r in root) if (!(r in rejected)) open++
                 c = ""
-                for (r in root) {
-                    if (!(r in answer)) open++
-                    else if ((r in crlast) && crlast[r] + 0 > answer[r] + 0 && !(crlast[r] in acked))
+                for (r in anyroot)
+                    if ((r in answer) && (r in crlast) && crlast[r] + 0 > answer[r] + 0 && !(crlast[r] in acked))
                         c = c (c == "" ? "" : ",") crlast[r]
-                }
                 print n + 0, open + 0, (c == "" ? "-" : c)
             }')
         # Findings the body counts in the diff but with no inline comment to reply on: unanswerable
@@ -209,15 +215,29 @@ while :; do
         unseen=$(( ${actionable:-0} - ${outside:-0} - ${roots:-0} ))
         [ "$unseen" -gt 0 ] || unseen=0
         # Findings outside the diff: answered by PR comments from anyone but CodeRabbit, after the
-        # review, that start with "**Outside the diff**" and give one "- " line per finding. Any
-        # other comment (a description update, a "@coderabbitai" command) answers nothing.
+        # review, that start with "**Outside the diff**" and give one line per finding:
+        #   - `path/to/file.ext:LINE` (or LINE-LINE): **Rejected**: why
+        # An answer counts once per distinct file:line, and only when the review names that file.
+        # Any other comment (a description update, a "@coderabbitai" command) answers nothing.
         open_outside=${outside:-0}
         if [ "$open_outside" -gt 0 ] && [ -n "$reviewed_at" ]; then
-            bullets=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
-                      -q ".[] | select(.user.login != \"$BOT\") | select(.created_at > \"$reviewed_at\") | select(.body | startswith(\"**Outside the diff**\")) | .body" 2>/dev/null) \
+            outside_answers=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
+                      -q ".[] | select(.user.login != \"$BOT\") | select(.created_at > \"$reviewed_at\") | select(.body | startswith(\"**Outside the diff**\")) | .body | @json" 2>/dev/null) \
                 || { sleep "$interval"; continue; }
-            bullets=$(printf '%s\n' "$bullets" | grep -c '^- ' || true)
-            open_outside=$(( open_outside - bullets ))
+            matched=$(printf '%s\n' "$outside_answers" | LATEST="$latest" python3 -c '
+import json, os, re, sys
+body = json.loads(os.environ["LATEST"])["body"] if os.environ.get("LATEST") else ""
+keys = set()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    for m in re.finditer(r"^- `([^`:]+):(\d+(?:-\d+)?)`", json.loads(line), re.M):
+        if m.group(1) in body:
+            keys.add(m.groups())
+print(len(keys))
+')
+            open_outside=$(( open_outside - ${matched:-0} ))
             [ "$open_outside" -gt 0 ] || open_outside=0
         fi
         open=$(( ${open_inline:-0} + unseen + open_outside ))
