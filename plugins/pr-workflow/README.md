@@ -20,9 +20,9 @@ If another command already uses a short name such as `/full-cycle`, use the name
 
 ## The merge rule
 
-A PR merges only when, on its head commit, CI ran and every check except CodeRabbit's passed,
-CodeRabbit reviewed that commit with no actionable comments (inline or outside the diff), and
-every earlier finding has a reply. The full rule, and how CodeRabbit's hourly review allowance is
+A PR merges only when, on its head commit, CI ran and every check passed (CodeRabbit's, Codacy's
+and Coveralls' checks never block), CodeRabbit reviewed that commit and the review is clean (no
+actionable comments, or each one rejected with a reply), and every earlier finding has a reply. The full rule, and how CodeRabbit's hourly review allowance is
 spent, are in [`skills/full-cycle/SKILL.md`](skills/full-cycle/SKILL.md).
 
 ## Scripts

@@ -10,7 +10,10 @@
 # It exits as soon as one of these holds, printing one line "EVENT key=value ...":
 #   CLOSED        the PR was merged or closed
 #   CI_FAILED     a check other than CodeRabbit failed on the head commit
-#   CR_FINDINGS   CodeRabbit reviewed the head commit and posted actionable comments
+#   CR_FINDINGS   CodeRabbit reviewed the head commit and posted actionable comments that have no
+#                 answer yet. A finding is answered by a reply from anyone but CodeRabbit: inline,
+#                 on its thread; outside the diff, in a PR comment after the review. An answered
+#                 finding (fixed by a later push, or rejected with a reply) no longer blocks.
 #   CR_LIMIT      CodeRabbit hit its included-review limit; wait_min= is the minutes left (its
 #                 "wait N minutes / N seconds", plus a minute). refused=1: it refused the last
 #                 "@coderabbitai review" as rate limited, which ends a --requested watch too.
@@ -22,7 +25,8 @@
 #                 the included review ("@coderabbitai review") once, then watch with --requested,
 #                 which waits for that review instead of reporting CR_AVAILABLE again
 #   READY_CHANGED the PR moved between draft and ready (e.g. the user promoted it)
-#   SETTLED       CI is green and CodeRabbit has reviewed the head commit with nothing actionable
+#   SETTLED       CI is green and CodeRabbit has reviewed the head commit, with no actionable
+#                 comments or with every one answered (answered=N counts them)
 #   CR_NEEDED     CI is green, CodeRabbit has not reviewed the head, and the PR is a draft
 #                 (CodeRabbit does not auto-review drafts unless .coderabbit.yaml says so)
 #   CONFLICT      the PR conflicts with its base: GitHub runs no pull_request CI on it, so
@@ -150,13 +154,13 @@ while :; do
     # --jq runs once per page, so each query prints one line per item. A failed query means
     # the findings are unknown: wait and look again rather than call the PR clean.
     head_reviews=$(gh api "repos/$repo/pulls/$pr/reviews?per_page=100" --paginate \
-               -q ".[] | select(.user.login == \"$BOT\") | select(.commit_id == \"$head\") | select((.body // \"\") != \"\") | .body | @json" 2>/dev/null) \
+               -q ".[] | select(.user.login == \"$BOT\") | select(.commit_id == \"$head\") | select((.body // \"\") != \"\") | {submitted_at, body} | @json" 2>/dev/null) \
         || { sleep "$interval"; continue; }
     reviewed=$(printf '%s' "$head_reviews" | grep -c . || true)
     covered=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
               -q ".[] | select(.user.login == \"$BOT\") | .body" 2>/dev/null \
               | grep -o '"coveredCommitId":"[0-9a-f]*"' | tail -1 | grep -o '[0-9a-f]\{40\}')
-    cr="none"
+    cr="none"; answered=0
     # An incremental review with nothing new posts no review object, only the summary's
     # coveredCommitId. The summary can be updated a moment before the review is posted, so
     # coverage without a review counts only when the next poll still finds no review.
@@ -165,17 +169,40 @@ while :; do
     fi
     if [ "${reviewed:-0}" -gt 0 ] || [ "$covered" = "$head" ]; then
         # The latest head review's findings, by count_findings (above): "<all> <outside the diff>".
-        read -r actionable outside < <(printf '%s\n' "$head_reviews" | grep . | tail -1 \
-                     | python3 -c 'import json, sys; line = sys.stdin.read().strip(); print(json.loads(line) if line else "")' \
+        latest=$(printf '%s\n' "$head_reviews" | grep . | tail -1)
+        read -r actionable outside < <(printf '%s' "$latest" \
+                     | python3 -c 'import json, sys; l = sys.stdin.read().strip(); print(json.loads(l)["body"] if l else "")' \
                      | count_findings)
-        # In case the format changes again, its top-level inline comments on the head commit count too.
-        # Findings only outside the diff have no inline comment: the body's count is their only trace.
-        inline=$(gh api "repos/$repo/pulls/$pr/comments?per_page=100" --paginate \
-                 -q ".[] | select(.user.login == \"$BOT\") | select(.original_commit_id == \"$head\") | select(.in_reply_to_id == null) | .id" 2>/dev/null) \
+        reviewed_at=$(printf '%s' "$latest" \
+                     | python3 -c 'import json, sys; l = sys.stdin.read().strip(); print(json.loads(l)["submitted_at"] if l else "")')
+        # Inline findings: CodeRabbit's top-level comments on the head commit. One is answered when
+        # anyone but CodeRabbit has replied on its thread (a rejection, or a note on the fix).
+        threads=$(gh api "repos/$repo/pulls/$pr/comments?per_page=100" --paginate \
+                  -q '.[] | "\(.id) \(.in_reply_to_id // "-") \(.user.login) \(.original_commit_id)"' 2>/dev/null) \
             || { sleep "$interval"; continue; }
-        inline=$(printf '%s' "$inline" | grep -c . || true)
-        actionable=$(( ${actionable:-0} + ${inline:-0} ))
-        if [ "${actionable:-0}" -gt 0 ]; then echo "CR_FINDINGS head=$short actionable=$actionable outside=${outside:-0} ci=$ci"; exit 0; fi
+        read -r roots open_inline < <(printf '%s\n' "$threads" | awk -v bot="$BOT" -v head="$head" '
+            NF < 4 { next }
+            $2 == "-" && $3 == bot && $4 == head { root[$1] = 1; n++ }
+            $2 != "-" && $3 != bot { replied[$2] = 1 }
+            END { for (r in root) if (!(r in replied)) open++; print n + 0, open + 0 }')
+        # Findings the body counts in the diff but with no inline comment to reply on: unanswerable
+        # here, so they stay open (a format change, or comments not posted yet).
+        unseen=$(( ${actionable:-0} - ${outside:-0} - ${roots:-0} ))
+        [ "$unseen" -gt 0 ] || unseen=0
+        # Findings outside the diff: answered by a PR comment from anyone but CodeRabbit after the
+        # review (not a "@coderabbitai ..." command).
+        open_outside=${outside:-0}
+        if [ "$open_outside" -gt 0 ] && [ -n "$reviewed_at" ]; then
+            answers=$(gh api "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
+                      -q ".[] | select(.user.login != \"$BOT\") | select(.created_at > \"$reviewed_at\") | select(.body | startswith(\"@coderabbitai\") | not) | .id" 2>/dev/null) \
+                || { sleep "$interval"; continue; }
+            [ -z "$answers" ] || open_outside=0
+        fi
+        open=$(( ${open_inline:-0} + unseen + open_outside ))
+        if [ "$open" -gt 0 ]; then
+            echo "CR_FINDINGS head=$short actionable=${actionable:-0} open=$open outside=${outside:-0} ci=$ci"; exit 0
+        fi
+        answered=$(( ${roots:-0} + ${outside:-0} ))
         cr="clean"
     else
         # CodeRabbit's limit: its "Review limit reached" comment (edited in place) says how long to
@@ -243,7 +270,7 @@ print(at, wait, int(refused), cost)
         if [ $(( $(date +%s) - none_since )) -ge 600 ]; then echo "NO_CI head=$short mergeable=$mergeable"; exit 0; fi
     fi
     if [ "$ci" = "pass" ]; then
-        if [ "$cr" = "clean" ]; then echo "SETTLED head=$short ci=$ci"; exit 0; fi
+        if [ "$cr" = "clean" ]; then echo "SETTLED head=$short ci=$ci answered=${answered:-0}"; exit 0; fi
         if [ "$draft" = "true" ]; then echo "CR_NEEDED head=$short ci=$ci draft=true"; exit 0; fi
     fi
     sleep "$interval"
