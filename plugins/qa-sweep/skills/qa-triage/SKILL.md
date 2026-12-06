@@ -36,12 +36,17 @@ every minor or unconfirmed item inside a bullet. The map in step 6 must account 
 
 ## 2. Assess each finding against main
 
-The sweep is a snapshot, so check each finding before filing it:
+The sweep is a snapshot, so check each finding before filing it, against the current main, not
+the checkout you happen to be on. Run `git fetch origin` first. If `HEAD` is not `origin/main`,
+read files with `git show origin/main:<path>`, and run repros in a detached worktree of it
+(`git worktree add --detach <scratchpad>/main origin/main`; remove it when done). Leave the
+caller's branch alone.
 
 - **What changed since the swept commit:** `git diff --stat <swept>..origin/main`. For a finding
   whose file changed, re-read the code. If the change could have fixed it, re-run the repro
   (scratch programs go in the session scratchpad: for C++, built with the project's
-  direct-compile flags and gcc, then clang; for Python, run against the installed package). If
+  direct-compile flags and gcc, then clang; for Python, against a build of origin/main, and
+  check `module.__file__` to confirm which copy was imported). If
   the file is unchanged, say so in the tracking issue ("the headers are unchanged since <sha>")
   instead of re-running every repro.
 - **Already tracked:** search the open issues for the file, symbol or symptom
