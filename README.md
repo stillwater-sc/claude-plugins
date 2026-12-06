@@ -7,6 +7,7 @@ published as the `stillwater-plugins` marketplace.
 |---|---|
 | [`qa-sweep`](plugins/qa-sweep/README.md) | Daily QA sweep of a C++ or Python repository: build and test, review the commits since the last sweep, a rotating deep pass with sanitizers, and one GitHub issue with the findings. |
 | [`pr-workflow`](plugins/pr-workflow/README.md) | Issue to merged PR with CodeRabbit as the reviewer: resolve an issue, drive the PR through CI and review with a background watcher, merge on a strict rule, wrap up. |
+| [`cpp`](plugins/cpp/README.md) | Modern C++ review, modernization and performance analysis on request, model-invariant-first class design, and local pre-push checks limited to the changed lines. |
 
 ## Using the marketplace
 

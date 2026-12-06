@@ -15,6 +15,11 @@
       "name": "pr-workflow",
       "source": "./plugins/pr-workflow",
       "description": "GitHub issue-to-merge workflow with CodeRabbit as the reviewer: /resolve-issue, /full-cycle, /resolve-pr-reviews, /complete-pr, /wrapup, and the pr-watch.sh watcher they wait on"
+    },
+    {
+      "name": "cpp",
+      "source": "./plugins/cpp",
+      "description": "Modern C++ skills: /cpp-review, /cpp-modernize, /cpp-optimize, model-invariant-first class design, and pre-push checks (build, ctest, clang-format and clang-tidy on the changed lines, optional ASan)"
     }
   ]
 }
