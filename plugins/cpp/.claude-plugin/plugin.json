@@ -1,0 +1,12 @@
+{
+  "name": "cpp",
+  "version": "0.1.0",
+  "description": "Modern C++ skills: code review, modernization and performance analysis on request, model-invariant-first design of stateful classes, and local pre-push checks (build, ctest, clang-format and clang-tidy on the changed lines, optional ASan)",
+  "author": {
+    "name": "Stillwater Supercomputing, Inc.",
+    "url": "https://github.com/stillwater-sc"
+  },
+  "repository": "https://github.com/stillwater-sc/claude-plugins",
+  "license": "MIT",
+  "keywords": ["c++", "cmake", "clang-format", "clang-tidy", "code-review", "design-by-contract"]
+}
