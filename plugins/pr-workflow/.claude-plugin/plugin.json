@@ -1,0 +1,12 @@
+{
+  "name": "pr-workflow",
+  "version": "0.1.0",
+  "description": "GitHub issue-to-merge workflow with CodeRabbit as the reviewer: resolve an issue into a PR, drive the PR through CI and review with a background watcher, merge on a strict rule, and wrap up with a changelog and session log",
+  "author": {
+    "name": "Stillwater Supercomputing, Inc.",
+    "url": "https://github.com/stillwater-sc"
+  },
+  "repository": "https://github.com/stillwater-sc/claude-plugins",
+  "license": "MIT",
+  "keywords": ["github", "pull-request", "code-review", "coderabbit", "ci"]
+}

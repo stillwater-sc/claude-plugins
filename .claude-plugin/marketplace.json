@@ -10,6 +10,11 @@
       "name": "qa-sweep",
       "source": "./plugins/qa-sweep",
       "description": "Daily QA sweep of a C++ or Python repository: build and test, review recent commits, a rotating deep pass with sanitizers, findings filed as one GitHub issue"
+    },
+    {
+      "name": "pr-workflow",
+      "source": "./plugins/pr-workflow",
+      "description": "GitHub issue-to-merge workflow with CodeRabbit as the reviewer: /resolve-issue, /full-cycle, /resolve-pr-reviews, /complete-pr, /wrapup, and the pr-watch.sh watcher they wait on"
     }
   ]
 }

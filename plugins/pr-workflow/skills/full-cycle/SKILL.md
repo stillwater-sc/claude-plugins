@@ -1,0 +1,82 @@
+---
+name: full-cycle
+description: Drive a PR from open to merged, with CodeRabbit doing the reviews. Waits on CI and CodeRabbit with pr-watch.sh, fixes CI failures and review findings, replies to each finding, and merges once the merge rule holds. Use when the user asks for the full cycle on a PR, or on a list of issues.
+argument-hint: "<pr-number> | <issue>, then <issue>..."
+---
+
+Drive a PR from open to merged, with CodeRabbit (CR) doing the reviews: $ARGUMENTS
+
+`$ARGUMENTS` is a PR number. Or it is a list of issues ("430, then 427"); for each issue in
+order, run /resolve-issue, then this loop on its PR, and start the next issue only after the PR
+has merged.
+
+## The loop
+
+Never wait on a long timer. Wait on the watcher, run in the background
+(`run_in_background: true`), so its exit wakes you within a minute of the change:
+
+```bash
+${CLAUDE_PLUGIN_ROOT}/scripts/pr-watch.sh <PR> --interval 60 --timeout 10800
+```
+
+Also schedule one fallback wakeup of 30 minutes or more, in case the watcher dies. When either
+fires, act on the watcher's event and start the watcher again, until the PR is merged:
+
+| Event | Action |
+|---|---|
+| `CI_FAILED` | Read the failing job's log (`gh run view --log-failed`), fix the root cause, build and test locally (the repository's CLAUDE.md commands; C++: gcc, then clang), push. Watch again. |
+| `CR_FINDINGS` | Fetch the head commit's CR review: inline comments **and** the "Outside diff range" ones in the review body. Verify each against the code. Fix the valid ones, with a regression test that fails without the fix. Build and test locally, push, and reply to each finding: inline on its thread, and in a PR comment for the outside-diff ones. Skip an invalid finding with a reply saying why. Watch again. |
+| `CR_LIMIT wait_min=N cost=X` | Out of included reviews for N more minutes, or (`refused=1`) CR refused the last request as rate limited. If CI is green and the head has no CR review, run `${CLAUDE_PLUGIN_ROOT}/scripts/cr-ondemand.sh <PR>`: it ticks CR's "Run on-demand review" box only when CR's estimate (`costs up to $X`) is **2 US dollars or less** and the offer is for the current head (the user's budget, 2026-11-16). `REQUESTED`: watch with `--requested`. `OVER_BUDGET` or `NO_OFFER`: watch with `--limit-seen` for the included review. Prefer an included review that is due within a few minutes over a paid one. |
+| `CR_AVAILABLE` | The limit's wait has passed and CR has not reviewed the head commit. Post `@coderabbitai review` once. Watch again with `--requested`, which waits for that review. |
+| `CR_NEEDED` | A draft, CI green, and no CR review of the head commit. Promote it (`gh pr ready <PR>`): CR auto-reviews ready PRs. If the PR must stay a draft, post `@coderabbitai review` (at most once an hour). Watch again. |
+| `READY_CHANGED` | The user (or you) changed draft status. Re-evaluate at once; do not wait for the next timer. Watch again. |
+| `SETTLED` | CI is green and CR reviewed the head commit with no findings. Merge: `gh pr ready <PR>` if it is still a draft, then `gh pr merge <PR> --squash --delete-branch`. Delete the local branch, sync main. Then /wrapup's checklist: session log, CHANGELOG. |
+| `CLOSED` | Merged or closed. Clean up the branches and move on. |
+| `CONFLICT` | The PR conflicts with its base, and GitHub runs no CI on it. Merge the base in (`git merge origin/main`, never a force-push), resolve, build and test locally, push. Watch again. |
+| `NO_CI` | No CI check run on the head for 10 minutes, with no conflict: a workflow did not trigger. Check `gh run list --branch <head>`, and the workflow's triggers and paths. Report to the user if it is not yours to fix. Never merge without CI. |
+| `TIMEOUT` | Report to the user what is still pending. Do not merge. |
+
+## The merge rule
+
+Merge only when **all** hold on the PR's head commit:
+- every CI check except CodeRabbit's has passed, and CI ran on that commit: the PR's workflow
+  runs exist for its sha (`gh run list --branch <head>`), since a status such as snyk's alone is not CI;
+- CR has reviewed that commit (its review's `commit_id`, or its summary's `coveredCommitId`, is
+  the head), and that review posted no actionable comments, inline or outside the diff;
+- every earlier CR finding has a reply.
+
+A push after CR's review needs a new review before the merge: CR reviews incrementally, and
+the watcher waits for it.
+
+## CodeRabbit reviews: local before a push, GitHub as the gate
+
+The CodeRabbit CLI and the GitHub app draw on one allowance: 5 included reviews per rolling hour,
+per repository (`coderabbit usage`, checked 2026-11-29). A local review costs a GitHub one.
+
+- **A code PR** (anything beyond docs, Markdown, the CHANGELOG or session logs): before each push to
+  its branch, commit, then review what is about to go out:
+
+  ```bash
+  coderabbit usage          # skip the local review at 1 or 0 remaining
+  coderabbit review --agent --committed --base main --fresh
+  ```
+
+  - **Verify each finding** as you would a GitHub one. Fix the valid ones, with a regression test,
+    before pushing. Note why you skip an invalid one.
+  - **`--fresh`:** after a small commit the CLI can otherwise reuse its last answer
+    (`"reused": true`), which is not a review of the new commit.
+  - **Never `--use-credits`** on the CLI. Paid GitHub reviews follow the `CR_LIMIT` row.
+  - **The last review:** at 1 or 0 remaining, skip the local review and push. Keep the last review
+    for the GitHub one, which is the gate.
+  - **The GitHub review of the head commit is still required** by the merge rule. Never put
+    `@coderabbitai ignore` on a code PR.
+- **A docs-only PR** (session logs, CHANGELOG wrap-ups, `docs/` updates): put `@coderabbitai ignore`
+  in the PR body when you create it. Do not request or wait for a GitHub review. Merge on the docs
+  build, or leave it for the user. A local review is optional.
+
+## Rules carried from the project
+
+- Stage only the files you changed. Never force-push; bring main in with a merge.
+- No closing keywords in a partial PR. Grep the body and the commits before creating it.
+- Commits end with the Co-Authored-By line, and PR bodies with the Claude Code line.
+- Do not comment on GitHub issues automatically.
