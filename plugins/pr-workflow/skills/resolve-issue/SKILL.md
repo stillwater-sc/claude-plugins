@@ -168,7 +168,7 @@ Look for pre-configured build directories. Common conventions:
 If these don't exist, create them with cmake. Build sequence for each affected target:
 
 ```bash
-# 1. Safety check: load average + 4 <= 15
+# 1. Safety check: load average + 4 <= 15. Above that, wait (re-check every few minutes); do not build.
 cat /proc/loadavg
 
 # 2-3. Build and run the test with gcc (subshells: each starts at the repository root)
@@ -194,7 +194,8 @@ Beyond the specific target, run any closely related tests to check for regressio
 
 ### Step 6a: Stage and Commit
 
-Stage only the files you changed (never `git add -A`):
+Stage only the files you changed (never `git add -A`). First check that nothing else is staged
+(`git diff --cached --name-only`); if something is, ask the user before committing over it.
 
 ```bash
 git add path/to/changed/files...
