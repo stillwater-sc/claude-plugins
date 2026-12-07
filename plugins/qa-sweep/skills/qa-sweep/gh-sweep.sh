@@ -100,9 +100,10 @@ case $cmd in
     # Only the sweep's own issue: anyone can write "Swept commit:" in a body.
     me=$(gh api --method GET user --jq .login) ||
       die "close: cannot read the caller's login; issue $2 not closed"
-    # A login is letters, digits and hyphens (an app's ends in [bot]); it is
+    # A login is letters, digits and hyphens, with an underscore for an
+    # Enterprise Managed User (mona-cat_octo); an app's ends in [bot]. It is
     # spliced into the jq program below, so nothing else may pass.
-    [[ $me =~ ^[A-Za-z0-9-]+(\[bot\])?$ ]] ||
+    [[ $me =~ ^[A-Za-z0-9_-]+(\[bot\])?$ ]] ||
       die "close: unexpected login '$me'; issue $2 not closed"
     ok=$(gh api --method GET "repos/$1/issues/$2" --jq \
       '.state == "open" and ([.labels[].name] | index("qa-sweep") != null)
