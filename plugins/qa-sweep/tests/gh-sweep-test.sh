@@ -150,6 +150,9 @@ STUB_LOGIN='x" or true or "' close_case "a login that would change the jq progra
 STUB_LOGIN= close_case "an empty login" refused
 STUB_ISSUE=$(issue open qa-sweep "Swept commit: abc" 'claude[bot]')
 STUB_LOGIN='claude[bot]' close_case "an app's own issue" closed
+STUB_ISSUE=$(issue open qa-sweep "Swept commit: abc" mona-cat_octo)
+STUB_LOGIN=mona-cat_octo close_case "an Enterprise Managed User's own issue" closed
+STUB_LOGIN='mona\"x' close_case "a login with a backslash" refused
 
 # The failure messages name the issue.
 : > "$log"
