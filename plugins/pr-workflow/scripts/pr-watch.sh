@@ -7,7 +7,8 @@
 #
 #   --expect <sha>  the commit just pushed. GitHub can report the PR's previous head for a minute
 #                   or more after a push; until the head is <sha>, the watcher reports nothing, so
-#                   the old head's CI cannot pass for the new one's. Then it watches as usual.
+#                   the old head's CI cannot pass for the new one's. A head that descends from
+#                   <sha> (a later push) counts as seen. Then it watches as usual.
 #   --ondemand      cr-ondemand.sh has bought a review of the head (REQUESTED). The purchase is a
 #                   checkbox, not an "@coderabbitai review" comment, so a refusal of an earlier
 #                   request does not refuse it, and the limit is not reported: the watcher waits
@@ -125,10 +126,16 @@ while :; do
     if [ "$state" != "OPEN" ]; then echo "CLOSED state=$state head=$short"; exit 0; fi
     # After a push, GitHub can serve the previous head for a while (2026-12-09: a watcher started
     # right after a push reported the old head's CI_FAILED). Wait until the pushed commit shows.
+    # A later push can land before the expected commit is seen: a head that descends from it
+    # ("ahead" of it) counts too. One it descends from ("behind") is the stale head; "diverged",
+    # or a failed lookup (GitHub may not know the pushed commit yet), cannot tell: wait.
     if [ -n "$expect" ]; then
         case "$head" in
             "$expect"*) expect="" ;;            # seen: a later head move is an ordinary one
-            *) sleep "$interval"; continue ;;
+            *)
+                rel=$(gh api "repos/$repo/compare/$expect...$head" -q .status 2>/dev/null)
+                if [ "$rel" = "ahead" ]; then expect=""; else sleep "$interval"; continue; fi
+                ;;
         esac
     fi
     [ -n "$first_draft" ] || first_draft="$draft"
