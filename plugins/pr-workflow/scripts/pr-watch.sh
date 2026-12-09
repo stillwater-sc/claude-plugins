@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 # pr-watch.sh — wait on a GitHub PR until something needs the agent, then exit and say what.
 #
-# Usage: pr-watch.sh <pr> [--repo owner/name] [--interval 60] [--timeout 10800] [--limit-seen | --requested]
+# Usage: pr-watch.sh <pr> [--repo owner/name] [--interval 60] [--timeout 10800]
+#                    [--limit-seen | --requested | --ondemand] [--expect <sha>]
 #                    [--ack <reply-id>[,<reply-id>...]]
+#
+#   --expect <sha>  the commit just pushed. GitHub can report the PR's previous head for a minute
+#                   or more after a push; until the head is <sha>, the watcher reports nothing, so
+#                   the old head's CI cannot pass for the new one's. Then it watches as usual.
+#   --ondemand      cr-ondemand.sh has bought a review of the head (REQUESTED). The purchase is a
+#                   checkbox, not an "@coderabbitai review" comment, so a refusal of an earlier
+#                   request does not refuse it, and the limit is not reported: the watcher waits
+#                   for the review. After 30 minutes without one it watches as --requested does.
 #
 # Run it in the background (Bash run_in_background); its exit is the agent's wake-up, so the
 # agent reacts within one interval instead of on a long timer. It never posts anything: no
@@ -24,7 +33,8 @@
 #                 finding again; if it only acknowledges, watch again with --ack <ids>.
 #   CR_LIMIT      CodeRabbit hit its included-review limit; wait_min= is the minutes left (its
 #                 "wait N minutes / N seconds", plus a minute). refused=1: it refused the last
-#                 "@coderabbitai review" as rate limited, which ends a --requested watch too.
+#                 "@coderabbitai review" as rate limited, which ends a --requested watch too
+#                 (but not an --ondemand one, in its first 30 minutes).
 #                 cost= is CodeRabbit's price for the usage-billed on-demand review of the head
 #                 ("-": none offered); cr-ondemand.sh (beside this script) requests it within budget.
 #                 With --limit-seen the watcher does not exit on it again, but keeps watching
@@ -50,7 +60,7 @@ set -u
 BOT='coderabbitai[bot]'
 
 pr="${1:-}"; shift || true
-repo=""; interval=60; timeout=10800; limit_seen=0; requested=0; ack=""
+repo=""; interval=60; timeout=10800; limit_seen=0; requested=0; ondemand=0; expect=""; ack=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --repo) repo="$2"; shift 2 ;;
@@ -58,6 +68,8 @@ while [ $# -gt 0 ]; do
         --timeout) timeout="$2"; shift 2 ;;
         --limit-seen) limit_seen=1; shift ;;
         --requested) requested=1; limit_seen=1; shift ;;
+        --ondemand) ondemand=1; requested=1; limit_seen=1; shift ;;
+        --expect) expect="$2"; shift 2 ;;
         --ack) ack="$ack,$2"; shift 2 ;;
         *) echo "pr-watch: unknown option $1" >&2; exit 1 ;;
     esac
@@ -68,6 +80,9 @@ if ! printf '%s' "$pr" | grep -Eq '^[0-9]+$'; then
 fi
 [ -n "$repo" ] || repo=$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)
 [ -n "$repo" ] || { echo "pr-watch: not in a GitHub repository (pass --repo)" >&2; exit 1; }
+if [ -n "$expect" ] && ! printf '%s' "$expect" | grep -Eq '^[0-9a-f]{7,40}$'; then
+    echo "pr-watch: --expect takes a commit sha (7 to 40 hex digits)" >&2; exit 1
+fi
 
 start=$(date +%s)
 first_draft=""
@@ -100,7 +115,7 @@ print(total, outside)
 while :; do
     # Checked first, so the retry paths below (a failed API read) also end at the deadline.
     if [ $(( $(date +%s) - start )) -ge "$timeout" ]; then
-        echo "TIMEOUT head=${short:--} ci=${ci:-unknown} cr=${cr:-unknown}"; exit 2
+        echo "TIMEOUT head=${short:--} ci=${ci:-unknown} cr=${cr:-unknown}${expect:+ expect=${expect:0:7}}"; exit 2
     fi
     info=$(gh pr view "$pr" --repo "$repo" --json state,isDraft,headRefOid,mergeable \
            -q '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeable)"' 2>/dev/null) || {
@@ -108,6 +123,14 @@ while :; do
     read -r state draft head mergeable <<<"$info"
     short=${head:0:7}
     if [ "$state" != "OPEN" ]; then echo "CLOSED state=$state head=$short"; exit 0; fi
+    # After a push, GitHub can serve the previous head for a while (2026-12-09: a watcher started
+    # right after a push reported the old head's CI_FAILED). Wait until the pushed commit shows.
+    if [ -n "$expect" ]; then
+        case "$head" in
+            "$expect"*) expect="" ;;            # seen: a later head move is an ordinary one
+            *) sleep "$interval"; continue ;;
+        esac
+    fi
     [ -n "$first_draft" ] || first_draft="$draft"
     if [ "$draft" != "$first_draft" ]; then echo "READY_CHANGED draft=$draft head=$short"; exit 0; fi
     # A conflicting PR gets no pull_request CI at all (2026-11-16: #446 sat an hour with none, and
@@ -299,7 +322,13 @@ print(at, wait, int(refused), cost)
         if [ "${limit_at:-0}" -gt 0 ]; then
             left_s=$(( limit_at + wait_s + 60 - $(date +%s) ))       # a minute's margin
             left=$(( (left_s + 59) / 60 ))
-            if [ "$requested" = "1" ] && [ "${refused:-0}" -gt 0 ]; then
+            # A bought review (--ondemand) is no "@coderabbitai review": an earlier request's
+            # refusal does not refuse it, and the limit does not delay it (2026-12-09: twice the
+            # watch ended at once on a refusal from before the purchase). After 30 minutes with
+            # no review, the purchase is taken to have failed: watch as --requested does.
+            if [ "$ondemand" = "1" ] && [ $(( $(date +%s) - start )) -lt 1800 ]; then
+                :
+            elif [ "$requested" = "1" ] && [ "${refused:-0}" -gt 0 ]; then
                 echo "CR_LIMIT head=$short wait_min=$(( left > 0 ? left : 1 )) ci=$ci refused=1 cost=${cost:--}"; exit 0
             fi
             if [ "$left_s" -gt 0 ]; then

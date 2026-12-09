@@ -31,7 +31,9 @@ The skills call these through `${CLAUDE_PLUGIN_ROOT}/scripts/`.
 
 - `pr-watch.sh <pr>`: run in the background. It polls the PR and exits with one line naming
   the event that needs the agent (`CI_FAILED`, `CR_FINDINGS`, `CR_LIMIT`, `SETTLED`, ...). It
-  never posts anything.
+  never posts anything. After a push, `--expect <sha>` makes it wait until GitHub shows that
+  commit as the head. After `cr-ondemand.sh` returns `REQUESTED`, `--ondemand` makes it wait
+  for the bought review instead of ending on an earlier request's refusal.
 - `cr-ondemand.sh <pr>`: requests CodeRabbit's billed on-demand review of the head commit, only
   when CodeRabbit's estimate is within budget (`--max`, default $2.00).
 
