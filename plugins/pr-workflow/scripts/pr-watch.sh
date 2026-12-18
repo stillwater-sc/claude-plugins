@@ -46,6 +46,11 @@
 #   READY_CHANGED the PR moved between draft and ready (e.g. the user promoted it)
 #   SETTLED       CI is green and CodeRabbit has reviewed the head commit, with no actionable
 #                 comments or with every one answered (answered=N counts them)
+#   CR_IGNORED    CI is green and CodeRabbit will not review the PR: its body carries
+#                 "@coderabbitai ignore" (via=body), or, on a ready PR with no limit notice,
+#                 CodeRabbit's check on the head was skipped (via=skipped). docs_only=1 when every
+#                 changed file is documentation (under docs/, or .md, .rst, .txt, .adoc), with
+#                 code_files= the count of the rest. Only a docs-only PR may merge on it.
 #   CR_NEEDED     CI is green, CodeRabbit has not reviewed the head, and the PR is a draft
 #                 (CodeRabbit does not auto-review drafts unless .coderabbit.yaml says so)
 #   CONFLICT      the PR conflicts with its base: GitHub runs no pull_request CI on it, so
@@ -352,6 +357,34 @@ print(at, wait, int(refused), cost)
     fi
     if [ "$ci" = "pass" ]; then
         if [ "$cr" = "clean" ]; then echo "SETTLED head=$short ci=$ci answered=${answered:-0}"; exit 0; fi
+        # A PR CodeRabbit will not review never settles: without this it waited out --timeout
+        # (2026-12-18: branes-ai/embodied-ai-schemas#185, docs only, silent after CI passed).
+        # The body's "@coderabbitai ignore" says so; so does CodeRabbit's check on the head
+        # concluding "skipped", but only on a ready PR with no limit notice, as CodeRabbit also
+        # skips drafts and may mark a rate-limited head the same way.
+        ignored=""
+        if body=$(gh pr view "$pr" --repo "$repo" --json body -q .body 2>/dev/null); then
+            if printf '%s' "$body" | grep -qi '@coderabbitai ignore'; then ignored=body; fi
+        else
+            sleep "$interval"; continue
+        fi
+        if [ -z "$ignored" ] && [ "$draft" != "true" ] && [ "${limit_at:-0}" -eq 0 ]; then
+            skipped=$(gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
+                      -q '.check_runs[] | select(.app.slug == "coderabbitai") | .conclusion' 2>/dev/null | tail -1)
+            if [ "$skipped" = "skipped" ]; then ignored=skipped; fi
+        fi
+        if [ -n "$ignored" ]; then
+            # Docs only: every changed file under docs/ or a text format. A failed read is unknown,
+            # never docs only.
+            if files=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" -q '.[].filename' 2>/dev/null) \
+               && [ -n "$files" ]; then
+                code=$(printf '%s\n' "$files" | grep . | grep -Evc '^docs/|\.(md|rst|txt|adoc)$' || true)
+            else
+                sleep "$interval"; continue
+            fi
+            docs_only=0; [ "${code:-1}" -eq 0 ] && docs_only=1
+            echo "CR_IGNORED head=$short ci=$ci via=$ignored docs_only=$docs_only code_files=${code:-?}"; exit 0
+        fi
         if [ "$draft" = "true" ]; then echo "CR_NEEDED head=$short ci=$ci draft=true"; exit 0; fi
     fi
     sleep "$interval"

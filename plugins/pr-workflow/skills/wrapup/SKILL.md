@@ -9,4 +9,4 @@ Wrap up the day's activities with a changelog entry and a sessions doc.
 - Create or extend the session log `docs/sessions/<YYYY-MM-DD>.md`: what was done, the PRs and
   issues with their numbers, the decisions made and why, and what is still open.
 - Put both on a branch as one docs-only PR, with `@coderabbitai ignore` in its body. It merges on
-  the docs build.
+  green CI (the watcher reports `CR_IGNORED docs_only=1`).

@@ -33,6 +33,7 @@ fires, act on the watcher's event and start the watcher again, until the PR is m
 | `CR_LIMIT wait_min=N cost=X` | Out of included reviews for N more minutes, or (`refused=1`) CR refused the last request as rate limited. If CI is green and the head has no CR review, run `${CLAUDE_PLUGIN_ROOT}/scripts/cr-ondemand.sh <PR>`: it ticks CR's "Run on-demand review" box only when CR's estimate (`costs up to $X`) is **2 US dollars or less** and the offer is for the current head (the user's budget, 2026-11-16). `REQUESTED`: watch with `--ondemand`. `--requested` would end at once on CR's refusal of an earlier `@coderabbitai review`, and the bought review may post no review object, only the summary's `coveredCommitId`, which the watcher reads. `OVER_BUDGET` or `NO_OFFER`: watch with `--limit-seen` for the included review. Prefer an included review that is due within a few minutes over a paid one. |
 | `CR_AVAILABLE` | The limit's wait has passed and CR has not reviewed the head commit. Post `@coderabbitai review` once. Watch again with `--requested`, which waits for that review. |
 | `CR_NEEDED` | A draft, CI green, and no CR review of the head commit. Promote it (`gh pr ready <PR>`): CR auto-reviews ready PRs. If the PR must stay a draft, post `@coderabbitai review` (at most once an hour). Watch again. |
+| `CR_IGNORED via=... docs_only=N code_files=N` | CI is green and CR will not review the PR: `@coderabbitai ignore` is in its body, or CR skipped the head. `docs_only=1`: merge as for `SETTLED`, with `--match-head-commit`; the merge rule asks no review of a docs-only PR. `docs_only=0`: the PR changes code, which needs CR's review. Stop and report it to the user: remove the marker and request a review, or have the user decide. Never merge it. |
 | `READY_CHANGED` | The user (or you) changed draft status. Re-evaluate at once; do not wait for the next timer. Watch again. |
 | `SETTLED` | CI is green and CR reviewed the head commit with no findings. Merge that commit: `gh pr ready <PR>` if it is still a draft, then `gh pr merge <PR> --squash --delete-branch --match-head-commit <full head sha>`, so a push after the watcher's check cannot merge unreviewed. If it refuses, the head moved: watch again. Once `gh pr view <PR> --json state` says `MERGED` (a merge queue can leave it `OPEN` for a while: keep watching), delete the local branch and sync main. Then /wrapup's checklist: session log, CHANGELOG. |
 | `CLOSED` | `state=MERGED`: clean up the branches and move on to the next issue, if any. `state=CLOSED` (closed unmerged): stop and report it to the user; do not start the next issue. |
@@ -84,8 +85,9 @@ per repository (`coderabbit usage`, checked 2026-11-29). A local review costs a 
   - **The GitHub review of the head commit is still required** by the merge rule. Never put
     `@coderabbitai ignore` on a code PR.
 - **A docs-only PR** (session logs, CHANGELOG wrap-ups, `docs/` updates): put `@coderabbitai ignore`
-  in the PR body when you create it. Do not request or wait for a GitHub review. Merge on the docs
-  build, or leave it for the user. A local review is optional.
+  in the PR body when you create it. Do not request or wait for a GitHub review. The watcher reports
+  `CR_IGNORED docs_only=1` once CI is green: merge then, or leave it for the user. A local review is
+  optional.
 
 ## Rules carried from the project
 
